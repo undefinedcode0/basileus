@@ -1,0 +1,12 @@
+dist
+node_modules
+.env
+.env.local
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+.ocr-cache
+*.traineddata
+site
+backups
+HANDOFF-*.md

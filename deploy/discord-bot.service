@@ -1,0 +1,22 @@
+# Copy to /etc/systemd/system/basileus.service,
+# set User and WorkingDirectory to match your install, then:
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now basileus
+
+[Unit]
+Description=Basileus bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=basileus
+WorkingDirectory=/path/to/basileus
+ExecStart=/usr/bin/node dist/index.js
+Restart=on-failure
+RestartSec=5
+# raise if you hit "too many open files" under heavy image-scan load
+LimitNOFILE=4096
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,42 @@
+{
+  "name": "basileus",
+  "version": "1.0.0",
+  "description": "self-hosted discord moderation bot with scam detection, automod, appeals and case logging",
+  "main": "index.js",
+  "scripts": {
+    "dev": "ts-node-dev --respawn --transpile-only src/index.ts",
+    "build": "tsc",
+    "start": "node dist/index.js",
+    "register": "tsx src/register-commands.ts",
+    "debug:antiscam": "tsx scripts/debug-antiscam.ts",
+    "refresh-help": "tsx scripts/refresh-help.ts",
+    "site:commands": "tsx scripts/gen-site-commands.ts",
+    "test": "tsx --test test/*.test.ts",
+    "clear-commands": "tsx scripts/clear-commands.ts"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "AGPL-3.0-only",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@jimp/core": "^1.6.1",
+    "@jsquash/webp": "^1.5.0",
+    "@tesseract.js-data/eng": "^1.0.0",
+    "better-sqlite3": "^12.6.2",
+    "discord.js": "^14.25.1",
+    "dotenv": "^17.2.3",
+    "jimp": "^1.6.0",
+    "tesseract.js": "^5.1.1"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.13",
+    "@types/node": "^25.2.0",
+    "ts-node-dev": "^2.0.0",
+    "tsx": "^4.21.0",
+    "typescript": "^5.9.3"
+  },
+  "allowScripts": {
+    "better-sqlite3@12.11.1": true
+  }
+}
