@@ -18,7 +18,9 @@ type Node = { end: boolean; kids: Map<string, Node> }
 export const LEET: Record<string, string> = { a: '@4', e: '3', i: '1!', l: '1', o: '0', s: '$5', t: '7' }
 export const GAP = '[\\s._-]{0,2}'
 export const SEP = '[\\s._-]{0,3}'
-export const DIGIT_GUARD = '(?![\\d$][\\d$\\s._-]*(?![a-z0-9@]))'
+export const DIGIT_GUARD = '(?![\\d$][\\d$\\s._-]{0,32}(?![a-z0-9@]))'
+// the guard as it was before it was bounded, kept so stored patterns can be upgraded in place
+export const OLD_DIGIT_GUARD = '(?![\\d$][\\d$\\s._-]*(?![a-z0-9@]))'
 export const LEFT = '(?<![a-z0-9])'
 export const RIGHT = '(?![a-z0-9])'
 

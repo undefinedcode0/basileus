@@ -74,6 +74,9 @@ export const WORD_FILTER_ESCALATION: WordFilterEscalation = {
 
 export const WORD_FILTER_WARN_PREFIX = 'Word filter'
 
+// every pattern runs against every message, so a guild's list is capped to keep the per-message cost bounded
+export const MAX_WORD_FILTERS = 200
+
 export const wordFilterWarnReason = (f: { id: number; label: string }) =>
   `${WORD_FILTER_WARN_PREFIX}: banned word (filter #${f.id}, ${f.label})`
 

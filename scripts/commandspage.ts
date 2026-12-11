@@ -16,6 +16,7 @@ const NEEDS: Record<string, string> = {
   purge: 'View Channel and Manage Messages in the channel',
   'case import': 'Manage Server',
   'case importfile': 'Manage Server',
+  'wordfilter add': 'Manage Server, and the bot owner',
 }
 const OPEN = new Set(['ping', 'avatar', 'userinfo', 'serverinfo', 'help', 'appeal'])
 

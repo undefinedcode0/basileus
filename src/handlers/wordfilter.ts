@@ -7,9 +7,10 @@ import {
 import { embed } from '../embed.js'
 import { renderFilterPage } from '../pagers.js'
 import { validateRegexSafety } from '../regex-safety.js'
-import { type StoredFilter, type WordFilterRow, matchingFilters, planWordAdd, planWordRemoval, wordsStillCaught } from '../wordfilter.js'
+import { type StoredFilter, type WordFilterRow, MAX_WORD_FILTERS, matchingFilters, planWordAdd, planWordRemoval, wordsStillCaught } from '../wordfilter.js'
 import { getCompiledWordFilters, invalidateWordFilterCache } from '../wordfiltercache.js'
 import { store } from '../store.js'
+import { isOwner } from '../owner.js'
 
 const { db, getGuildSettings, updateGuildSettings, insertWordFilter, updateWordFilterPattern, listWordFiltersForGuild, deleteWordFilterById } = store
 
@@ -49,11 +50,28 @@ export async function handleWordfilter(interaction: ChatInputCommandInteraction,
   }
 
   if (sub === 'add') {
+    if (!isOwner(interaction.user.id)) {
+      await interaction.reply({
+        embeds: [
+          embed.error(
+            'Owner Only',
+            'Raw regex can only be added by the bot owner, since one bad pattern can slow the bot down for every server. Use `/wordfilter addwords` instead, it builds the patterns from a word list.',
+          ),
+        ],
+        flags: MessageFlags.Ephemeral,
+      })
+      return
+    }
     const pattern = interaction.options.getString('pattern', true)
     const label = interaction.options.getString('label', true)
     const flags = interaction.options.getString('flags') ?? 'i'
 
     await interaction.deferReply({ flags: MessageFlags.Ephemeral })
+
+    if ((listWordFiltersForGuild.all(guild.id) as unknown[]).length >= MAX_WORD_FILTERS) {
+      await interaction.editReply({ embeds: [embed.error('Too Many Patterns', `This server already has ${MAX_WORD_FILTERS} patterns, remove some first.`)] })
+      return
+    }
 
     const result = await validateRegexSafety(pattern, flags)
     if (!result.safe) {
@@ -94,10 +112,22 @@ export async function handleWordfilter(interaction: ChatInputCommandInteraction,
 
     await interaction.deferReply({ flags: MessageFlags.Ephemeral })
 
-    const existing = (listWordFiltersForGuild.all(guild.id) as WordFilterRow[]).filter((r) => r.flags === 'i').map((r) => r.pattern)
+    const rows = listWordFiltersForGuild.all(guild.id) as WordFilterRow[]
+    const existing = rows.filter((r) => r.flags === 'i').map((r) => r.pattern)
     const plan = planWordAdd(interaction.options.getString('words', true), options, existing)
     if (!plan.termCount) {
       await interaction.editReply({ embeds: [embed.error('No Words', 'Give at least one word, separated by commas.')] })
+      return
+    }
+    if (rows.length + plan.entries.length > MAX_WORD_FILTERS) {
+      await interaction.editReply({
+        embeds: [
+          embed.error(
+            'Too Many Patterns',
+            `These words need ${plan.entries.length} more pattern${plan.entries.length === 1 ? '' : 's'} and this server has ${rows.length} of ${MAX_WORD_FILTERS}. Remove some, or add fewer words at once.`,
+          ),
+        ],
+      })
       return
     }
 

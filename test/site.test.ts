@@ -49,7 +49,7 @@ test('the committed commands page matches what the generator produces', needsSit
 })
 
 test('every page of the site passes a title and a description to the layout', needsSite, () => {
-  for (const page of ['index', 'privacy', 'appeals', '404']) {
+  for (const page of ['index', 'privacy', 'appeals', 'status', '404']) {
     assert.match(site(`pages/${page}.html`), /^<Layout title="[^"]+" description="[^"]+">/, page)
   }
 })

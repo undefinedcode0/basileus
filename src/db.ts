@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { decompilePattern } from "./wordlist-decompile.js";
+import { DIGIT_GUARD, OLD_DIGIT_GUARD } from "./wordlist-regex.js";
 import type { ScheduledRow } from "./scheduler.js";
 
 export type ReactionRoleRow = {
@@ -1117,6 +1118,8 @@ export function initDb(dbPath: string) {
   }): boolean {
     return updateCaseReasonStmt.run(fields).changes > 0
   }
+
+  db.prepare(`UPDATE word_filters SET pattern = replace(pattern, ?, ?) WHERE instr(pattern, ?) > 0`).run(OLD_DIGIT_GUARD, DIGIT_GUARD, OLD_DIGIT_GUARD)
 
   const insertWordFilterStmt = db.prepare(`
     INSERT INTO word_filters (guild_id, pattern, flags, label, added_by, source, created_at_ms)
