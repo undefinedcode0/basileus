@@ -44,6 +44,10 @@ test('the permissions on the invite link are the ones the home page lists', need
   assert.equal(bits, listed)
 })
 
+test('the committed commands page matches what the generator produces', needsSite, () => {
+  assert.equal(site('pages/commands.html'), renderCommandsPage(), 'run npm run site:commands -- site and commit it in the site repo')
+})
+
 test('every page of the site passes a title and a description to the layout', needsSite, () => {
   for (const page of ['index', 'privacy', 'appeals', '404']) {
     assert.match(site(`pages/${page}.html`), /^<Layout title="[^"]+" description="[^"]+">/, page)

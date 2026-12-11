@@ -10,3 +10,4 @@ node_modules
 site
 backups
 HANDOFF-*.md
+.wrangler

@@ -1,5 +1,6 @@
 import { Colors, type EmbedBuilder } from 'discord.js'
 import { StampedEmbed } from './embed.js'
+import { siteUrl } from './siteurl.js'
 import {
   antiscamCommand,
   appealCommand,
@@ -48,9 +49,10 @@ export const DEFAULT_SOURCE_URL = 'https://github.com/undefinedcode0/basileus'
 
 export function buildHelpEmbed(): EmbedBuilder {
   const source = process.env.SOURCE_URL || DEFAULT_SOURCE_URL
+  const site = siteUrl()
   return new StampedEmbed()
     .setColor(Colors.Blurple)
     .setTitle('Commands')
-    .setDescription(`Basileus is open source under the AGPL-3.0. Source: ${source}`)
+    .setDescription(`Basileus is open source under the AGPL-3.0. Source: ${source}${site ? `\nWebsite: ${site}` : ''}`)
     .addFields(HELP_SECTIONS.map((s) => ({ name: s.name, value: s.commands.map(line).join('\n') })))
 }

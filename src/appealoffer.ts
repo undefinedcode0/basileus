@@ -2,6 +2,7 @@ import { client } from './client.js'
 import { APPEAL_OFFER_DM, inviteUrl, type AppealAction } from './appeals.js'
 import { getLogChannel } from './modlog.js'
 import { store } from './store.js'
+import { siteUrl } from './siteurl.js'
 
 const { getGuildSettings, insertAppeal } = store
 
@@ -36,7 +37,8 @@ export async function createAppealOffer(
   return { state: 'offered', id, link: inviteUrl(s.appeal_invite_code) }
 }
 
-export const appealOfferText = (offer: AppealOffer) => (offer.state === 'offered' ? APPEAL_OFFER_DM(offer.id, offer.link) : '')
+export const appealOfferText = (offer: AppealOffer) =>
+  offer.state === 'offered' ? APPEAL_OFFER_DM(offer.id, offer.link, siteUrl()) : ''
 
 export function appealFields(offer: AppealOffer, dmSent: boolean) {
   if (offer.state === 'offered') {

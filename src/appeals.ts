@@ -69,8 +69,9 @@ export function isAppealOpen(row: Pick<AppealRow, 'status' | 'created_at_ms'>, n
 
 const clipText = (text: string, max: number) => (text.length > max ? text.slice(0, max) : text)
 
-export const APPEAL_OFFER_DM = (appealId: number, serverInvite: string) =>
-  `\n\nIf you think this was a mistake, you can appeal it. Join the appeals server (${serverInvite}), then run \`/appeal submit\` there with appeal ID **${appealId}**. Appeals stay open for ${APPEAL_WINDOW_DAYS} days.`
+export const APPEAL_OFFER_DM = (appealId: number, serverInvite: string, site: string | null = null) =>
+  `\n\nIf you think this was a mistake, you can appeal it. Join the appeals server (${serverInvite}), then run \`/appeal submit\` there with appeal ID **${appealId}**. Appeals stay open for ${APPEAL_WINDOW_DAYS} days.` +
+  (site ? ` How appeals work: <${site}/appeals>` : '')
 
 export const APPEAL_APPROVED_DM = (guildName: string, url: string | null) =>
   url
