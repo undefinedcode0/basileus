@@ -44,9 +44,13 @@ export const HELP_SECTIONS: { name: string; commands: Described[] }[] = [
 
 const line = (c: Described) => `\`/${c.name}\` - ${c.description}`
 
+export const DEFAULT_SOURCE_URL = 'https://github.com/undefinedcode0/basileus'
+
 export function buildHelpEmbed(): EmbedBuilder {
+  const source = process.env.SOURCE_URL || DEFAULT_SOURCE_URL
   return new StampedEmbed()
     .setColor(Colors.Blurple)
     .setTitle('Commands')
+    .setDescription(`Basileus is open source under the AGPL-3.0. Source: ${source}`)
     .addFields(HELP_SECTIONS.map((s) => ({ name: s.name, value: s.commands.map(line).join('\n') })))
 }

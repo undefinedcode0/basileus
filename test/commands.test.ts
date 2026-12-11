@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { MAX_HISTORY_ENTRIES, NOTE_MAX_LENGTH, NOTES_PER_PAGE, unwarnCommand, automodCommand, wordFilterCommand, kickCommand, banCommand, noteCommand, appealCommand, configCommand, caseCommand, reactionRoleCommand } from '../src/commands.js'
 import { APPEAL_TEXT_MAX, APPEAL_TEXT_MIN } from '../src/appeals.js'
-import { buildHelpEmbed } from '../src/help.js'
+import { buildHelpEmbed, DEFAULT_SOURCE_URL } from '../src/help.js'
 import * as allCommands from '../src/commands.js'
 
 // Discord hard-caps an embed at 25 fields total. /history's embed uses 3
@@ -189,4 +189,17 @@ test('every command defined in commands.ts is registered by register-commands.ts
 
 test('every command description fits the 100 character limit, so /help and registration agree', () => {
   for (const [key, c] of commandExports) assert.ok(c.description.length <= 100, `${key}: ${c.description.length}`)
+})
+
+test('/help links the source, and SOURCE_URL points it at a fork', () => {
+  const saved = process.env.SOURCE_URL
+  try {
+    delete process.env.SOURCE_URL
+    assert.ok(buildHelpEmbed().data.description?.includes(DEFAULT_SOURCE_URL))
+    process.env.SOURCE_URL = 'https://example.com/fork'
+    assert.ok(buildHelpEmbed().data.description?.includes('https://example.com/fork'))
+  } finally {
+    if (saved === undefined) delete process.env.SOURCE_URL
+    else process.env.SOURCE_URL = saved
+  }
 })

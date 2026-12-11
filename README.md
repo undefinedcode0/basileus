@@ -89,4 +89,4 @@ weights and thresholds are in `src/antiscam.ts`.
 
 copyright (c) 2026 anagnorisis. licensed under the [gnu affero general public license v3.0](LICENSE).
 
-you can run, modify and self-host basileus. if you run a modified version that other people interact with, including a bot invited into servers you don't own, you have to make your modified source available to them under the same license.
+you can run, modify and self-host basileus. if you run a modified version that other people interact with, including a bot invited into servers you don't own, you have to make your modified source available to them under the same license. `/help` links the source, so set `SOURCE_URL` to your fork if you change the code.

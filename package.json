@@ -17,6 +17,7 @@
   "keywords": [],
   "author": "",
   "license": "AGPL-3.0-only",
+  "repository": "github:undefinedcode0/basileus",
   "private": true,
   "type": "module",
   "dependencies": {
