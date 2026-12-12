@@ -58,6 +58,7 @@ export type WordAddPlan = {
   patterns: string[]
   entries: Array<{ pattern: string; source: WordSource }>
   skipped: string[]
+  unsafe: string[]
   termCount: number
   duplicates: number
 }
@@ -108,6 +109,7 @@ export function planWordAdd(raw: string, opts: BuildOptions = {}, existing: Iter
     patterns: entries.map((e) => e.pattern),
     entries,
     skipped: built.skipped,
+    unsafe: built.unsafe,
     termCount: parseTerms(normalized).length,
     duplicates: built.entries.length - entries.length,
   }

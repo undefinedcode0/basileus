@@ -3,7 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { decompilePattern } from "./wordlist-decompile.js";
-import { DIGIT_GUARD, OLD_DIGIT_GUARD } from "./wordlist-regex.js";
+import { DIGIT_GUARD, OLD_DIGIT_GUARD, buildPatterns } from "./wordlist-regex.js";
+import { parseWordSource } from "./wordfilter.js";
 import type { ScheduledRow } from "./scheduler.js";
 
 export type ReactionRoleRow = {
@@ -503,6 +504,36 @@ export function initDb(dbPath: string) {
     `)
   }
 
+  // patterns saved by the older builder can backtrack for minutes, rebuild them from their words
+  function rebuildWordFilterPatterns() {
+    type Row = { id: number; guild_id: string; pattern: string; label: string; added_by: string; source: string; created_at_ms: number }
+    const rows = db.prepare(`SELECT * FROM word_filters WHERE source IS NOT NULL AND flags = 'i'`).all() as Row[]
+    const update = db.prepare(`UPDATE word_filters SET pattern = ?, source = ? WHERE id = ?`)
+    const remove = db.prepare(`DELETE FROM word_filters WHERE id = ?`)
+    const insert = db.prepare(`
+      INSERT INTO word_filters (guild_id, pattern, flags, label, added_by, source, created_at_ms)
+      VALUES (?, ?, 'i', ?, ?, ?, ?)
+    `)
+    for (const r of rows) {
+      const source = parseWordSource(r.source)
+      if (!source) continue
+      const built = buildPatterns(source.terms.join(','), source.opts)
+      const dropped = [...built.unsafe, ...built.skipped]
+      if (dropped.length) {
+        console.warn(`[wordfilter] guild ${r.guild_id} filter #${r.id} (${r.label}): dropped ${dropped.join(', ')}`)
+      }
+      const [first, ...rest] = built.entries
+      if (!first) {
+        remove.run(r.id)
+        continue
+      }
+      if (!dropped.length && !rest.length && first.pattern === r.pattern) continue
+      const saved = (terms: string[]) => JSON.stringify({ terms, opts: source.opts })
+      update.run(first.pattern, saved(first.terms), r.id)
+      for (const e of rest) insert.run(r.guild_id, e.pattern, r.label, r.added_by, saved(e.terms), r.created_at_ms)
+    }
+  }
+
   const migrations: Array<() => void> = [
     migrateLegacyColumns,
     addAppealSettings,
@@ -516,6 +547,7 @@ export function initDb(dbPath: string) {
     addLinkFilter,
     addVoteMute,
     addPurgeTranscripts,
+    rebuildWordFilterPatterns,
   ]
   const schemaVersion = db.pragma('user_version', { simple: true }) as number
   if (schemaVersion < migrations.length) {

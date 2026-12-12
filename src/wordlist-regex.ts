@@ -9,6 +9,7 @@ export type BuildOptions = {
 export type BuildResult = {
   patterns: string[]
   skipped: string[]
+  unsafe: string[]
   entries: Array<{ pattern: string; terms: string[] }>
 }
 
@@ -34,12 +35,50 @@ function escapeClassChar(c: string): string {
   return /[\\\]^-]/.test(c) ? '\\' + c : c
 }
 
-function toAtom(ch: string, o: Resolved): string {
-  if (ch === ' ' || ch === '-') return SEP
-  const alts = o.leet && LEET[ch] ? ch + LEET[ch] : ch
-  let a = alts.length > 1 ? `[${[...alts].map(escapeClassChar).join('')}]` : escapeLiteral(ch)
-  if (o.repeat > 1) a += `{1,${o.repeat}}`
-  return a
+type Letter = { ch: string; n: number }
+// null is an optional separator
+type Unit = Letter | null
+
+const charsFor = (ch: string, o: Resolved) => (o.leet && LEET[ch] ? ch + LEET[ch] : ch)
+
+function toUnits(word: string, o: Resolved): Unit[] {
+  // stacked separators backtrack exponentially, so a run of them becomes one
+  const text = word.replace(/[\s._-]+/g, (m) => (o.gap || /[\s-]/.test(m) ? ' ' : m))
+  const units: Unit[] = []
+  for (const ch of text) {
+    const last = units[units.length - 1]
+    if (ch === ' ') units.push(null)
+    else if (o.repeat > 1 && last?.ch === ch) last.n++
+    else units.push({ ch, n: 1 })
+  }
+  return units
+}
+
+function toAtom(u: Unit, o: Resolved): string {
+  if (!u) return SEP
+  const chars = charsFor(u.ch, o)
+  const a = chars.length > 1 ? `[${[...chars].map(escapeClassChar).join('')}]` : escapeLiteral(u.ch)
+  if (o.repeat <= 1) return a
+  if (u.n === 1) return `${a}{1,${o.repeat}}`
+  // one counted atom for the whole run, separate x{1,R} atoms can split the same text many ways
+  if (o.gap) return `${a}(?:${GAP}${a}){${u.n - 1},${u.n * o.repeat - 1}}`
+  return `${a}{${u.n},${u.n * o.repeat}}`
+}
+
+// under repeat, neighbours that match the same character multiply the backtracking, and separate
+// chains of them multiply each other, so a word gets one short chain at most
+function isUnsafe(word: string, o: Resolved): boolean {
+  const letters = toUnits(word, o).filter((u): u is Letter => u !== null)
+  if (!letters.length) return true
+  if (o.repeat <= 1) return false
+  const links: number[] = []
+  for (let i = 1; i < letters.length; i++) {
+    const next = charsFor(letters[i].ch, o)
+    if ([...charsFor(letters[i - 1].ch, o)].some((c) => next.includes(c))) links.push(i)
+  }
+  if (!links.length) return false
+  if (links.length > 2 || (links.length === 2 && links[1] !== links[0] + 1)) return true
+  return letters.slice(links[0] - 1, links[links.length - 1] + 1).some((u) => u.n > 3)
 }
 
 function insert(root: Node, atoms: string[]): void {
@@ -101,7 +140,7 @@ function collapseSeparators(body: string): string {
 
 function compile(words: string[], o: Resolved, openLeft: boolean, openRight: boolean): string {
   const root = newNode()
-  for (const w of words) insert(root, [...w].map((c) => toAtom(c, o)))
+  for (const w of words) insert(root, toUnits(w, o).map((u) => toAtom(u, o)))
   const body = collapseSeparators(serialize(root, o.gap ? GAP : ''))
   const guard = o.leet && words.some((w) => LEET[w[0]]) ? DIGIT_GUARD : ''
   return (openLeft ? '' : LEFT) + guard + body + (openRight ? '' : RIGHT)
@@ -140,7 +179,12 @@ export function buildPatterns(raw: string, opts: BuildOptions = {}): BuildResult
     maxLength: opts.maxLength ?? 280,
   }
   const groups = new Map<string, string[]>()
+  const unsafe: string[] = []
   for (const t of parseTerms(raw)) {
+    if (isUnsafe(t.text, o)) {
+      unsafe.push(t.text)
+      continue
+    }
     const left = t.openLeft || !o.boundaries
     const right = t.openRight || !o.boundaries
     const key = `${left ? 1 : 0}${right ? 1 : 0}`
@@ -158,5 +202,5 @@ export function buildPatterns(raw: string, opts: BuildOptions = {}): BuildResult
       entries.push({ pattern: c.pattern, terms: c.words.map((w) => `${left ? '*' : ''}${w}${right ? '*' : ''}`) })
     }
   }
-  return { patterns: entries.map((e) => e.pattern), skipped, entries }
+  return { patterns: entries.map((e) => e.pattern), skipped, unsafe, entries }
 }

@@ -1,4 +1,4 @@
-import { DIGIT_GUARD, LEET, LEFT, RIGHT, buildPatterns } from './wordlist-regex.js'
+import { DIGIT_GUARD, GAP, LEET, LEFT, RIGHT, buildPatterns } from './wordlist-regex.js'
 
 export type RecoveredSource = {
   terms: string[]
@@ -71,11 +71,20 @@ class Reader {
     return this.literal()
   }
 
-  private takeRepeat() {
-    const m = /^\{1,(\d)\}/.exec(this.s.slice(this.i))
-    if (!m) return
+  // how many letters the atom stands for: x{n,nR}, or with gap x(?:GAP x){n-1,nR-1}
+  private takeRepeat(atom: string): number {
+    const run = `(?:${GAP}${atom})`
+    const gapped = this.s.startsWith(run + '{', this.i)
+    if (gapped) this.i += run.length
+    const m = /^\{(\d+),(\d+)\}/.exec(this.s.slice(this.i))
+    if (!m) return 1
     this.i += m[0].length
-    this.repeat = Math.max(this.repeat, Number(m[1]))
+    const extra = gapped ? 1 : 0
+    const count = Number(m[1]) + extra
+    if (count > 300) throw new Error('run too long')
+    if (gapped) this.sawGap = true
+    this.repeat = Math.max(this.repeat, Math.floor((Number(m[2]) + extra) / count))
+    return count
   }
 
   private charClass(): string[] {
@@ -99,18 +108,19 @@ class Reader {
     }
 
     const chars = unescapeClass(raw)
-    this.takeRepeat()
+    const count = this.takeRepeat(s.slice(start - 1, this.i))
     const letter = this.leet ? leetLetter(chars) : null
-    return letter ? [letter] : chars
+    return (letter ? [letter] : chars).map((c) => c.repeat(count))
   }
 
   private literal(): string[] {
     const s = this.s
     const c = s[this.i]
     if ('()|?*+^${}'.includes(c) || c === ']') throw new Error(`unexpected ${c}`)
+    const from = this.i
     this.i += c === '\\' ? 2 : 1
-    this.takeRepeat()
-    return [c === '\\' ? s[this.i - 1] : c]
+    const ch = c === '\\' ? s[this.i - 1] : c
+    return [ch.repeat(this.takeRepeat(s.slice(from, this.i)))]
   }
 }
 

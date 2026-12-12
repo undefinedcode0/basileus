@@ -32,7 +32,7 @@ if (!file) {
   process.exit(1)
 }
 
-const { patterns, entries, skipped } = planWordAdd(fs.readFileSync(file, 'utf8'), {
+const { patterns, entries, skipped, unsafe } = planWordAdd(fs.readFileSync(file, 'utf8'), {
   leet: values.leet,
   gap: values.gap,
   repeat: values.repeat ? Number(values.repeat) : undefined,
@@ -50,6 +50,7 @@ async function main() {
   }
 
   if (skipped.length) console.error(`skipped (too long for one pattern): ${skipped.join(', ')}`)
+  if (unsafe.length) console.error(`skipped (unsafe or empty): ${unsafe.join(', ')}`)
 
   if (!values.insert) {
     for (const p of patterns) console.log(p)

@@ -154,7 +154,7 @@ export async function handleWordfilter(interaction: ChatInputCommandInteraction,
     )()
     if (ids.length) invalidateWordFilterCache(guild.id)
 
-    const added = plan.termCount - plan.skipped.length
+    const added = plan.termCount - plan.skipped.length - plan.unsafe.length
     const reply = ids.length
       ? embed.success(
           'Words Added',
@@ -176,6 +176,12 @@ export async function handleWordfilter(interaction: ChatInputCommandInteraction,
       reply.addFields({
         name: 'Skipped (too long for one pattern)',
         value: `${plan.skipped.join(', ').slice(0, 900)}\nTry turning off gap or repeat.`,
+      })
+    }
+    if (plan.unsafe.length) {
+      reply.addFields({
+        name: 'Skipped (unsafe or empty)',
+        value: `${plan.unsafe.join(', ').slice(0, 900)}\nThese either repeat look-alike letters in a way that could hang the filter, or have no letters. Try repeat 0.`,
       })
     }
     if (!getGuildSettings(guild.id).word_filter_enabled) {
