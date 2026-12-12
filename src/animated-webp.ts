@@ -1,3 +1,4 @@
+import { inspectImage } from './image-inspect.js'
 import { Jimp } from './jimp.js'
 import { frameStill, parseAnimatedWebp, pickFrameIndices, type WebpFrame } from './webp-frames.js'
 
@@ -55,7 +56,9 @@ export async function renderAnimatedWebpFrames(data: Buffer): Promise<Buffer[]> 
     if (i > 0 && frames[i - 1].disposeToBackground) clearRect(canvas, width, height, frames[i - 1])
     const frame = frames[i]
     try {
-      const img = await Jimp.read(frameStill(frame))
+      const still = inspectImage(frameStill(frame))
+      if ('error' in still) break
+      const img = await Jimp.read(still.data)
       composite(canvas, width, height, img.bitmap.data, img.bitmap.width, img.bitmap.height, frame.x, frame.y, frame.blend)
       if (wanted.has(i)) out.push(await new Jimp({ data: Buffer.from(canvas), width, height }).getBuffer('image/png'))
     } catch {

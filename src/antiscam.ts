@@ -2,8 +2,9 @@
 import { createHash } from 'node:crypto'
 
 import { Jimp } from './jimp.js'
-import { renderAnimatedWebpFrames } from './animated-webp.js'
 import { isAnimatedWebp } from './webp-frames.js'
+import { inspectImage } from './image-inspect.js'
+import { asBuffer, imageJob, JobQueue } from './image-jobs.js'
 import { createWorker, PSM, type Worker } from 'tesseract.js'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
@@ -125,6 +126,13 @@ export async function computePHash(image: Awaited<ReturnType<typeof Jimp.read>>)
 export type MultiHash = { dhash: string; ahash: string; phash: string }
 
 export async function computeAllHashes(imageBuffer: Buffer): Promise<MultiHash> {
+  const safe = inspectImage(imageBuffer)
+  if ('error' in safe) throw new Error(safe.error)
+  return imageJob<MultiHash>({ op: 'hash', data: safe.data })
+}
+
+// runs inside the image worker
+export async function hashImage(imageBuffer: Buffer): Promise<MultiHash> {
   const image = await Jimp.read(imageBuffer)
   const [dhash, ahash, phash] = await Promise.all([computeDHash(image), computeAHash(image), computePHash(image)])
   return { dhash, ahash, phash }
@@ -287,11 +295,34 @@ export async function prepareForOcr(buf: Buffer, opts: { binarize?: boolean } = 
   return img.getBuffer('image/png')
 }
 
-async function recognizePass(worker: Worker, input: Buffer, psm: PSM) {
-  await worker.setParameters({ tessedit_pageseg_mode: psm })
-  const { data } = await worker.recognize(input)
-  return data
+const OCR_TIMEOUT_MS = 30_000
+
+function discardOcrWorker(worker: Worker) {
+  if (ocrWorker !== worker) return
+  ocrWorker = null
+  ocrWorkerPromise = null
+  void worker.terminate().catch(() => {})
 }
+
+// a hung job would block the queue for every server, so the worker is thrown away with it
+async function recognizePass(worker: Worker, input: Buffer, psm: PSM) {
+  let timer: NodeJS.Timeout | undefined
+  const job = worker.setParameters({ tessedit_pageseg_mode: psm }).then(() => worker.recognize(input))
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      discardOcrWorker(worker)
+      reject(new Error('ocr timed out'))
+    }, OCR_TIMEOUT_MS)
+  })
+  try {
+    return (await Promise.race([job, timeout])).data
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+const prepared = async (data: Buffer, binarize: boolean) =>
+  asBuffer(await imageJob<Uint8Array>({ op: 'prepare', data, binarize }))
 
 // the worker thread's output reaches this process asynchronously, so suppression
 // stays on across every pass and for a moment after the last one
@@ -302,12 +333,13 @@ async function recognizeWithRetries(worker: Worker, imageBuffer: Buffer): Promis
   const texts = [first.text ?? '']
   if (first.confidence < OCR_RETRY_CONFIDENCE) {
     try {
-      texts.push((await recognizePass(worker, await prepareForOcr(imageBuffer), PSM.SPARSE_TEXT)).text ?? '')
-      texts.push((await recognizePass(worker, await prepareForOcr(imageBuffer, { binarize: true }), PSM.SINGLE_BLOCK)).text ?? '')
+      texts.push((await recognizePass(worker, await prepared(imageBuffer, false), PSM.SPARSE_TEXT)).text ?? '')
+      texts.push((await recognizePass(worker, await prepared(imageBuffer, true), PSM.SINGLE_BLOCK)).text ?? '')
     } catch {
       // a failed retry pass should never lose the first pass's text
     } finally {
-      await worker.setParameters({ tessedit_pageseg_mode: PSM.AUTO }).catch(() => {})
+      // a discarded worker never answers
+      if (ocrWorker === worker) await worker.setParameters({ tessedit_pageseg_mode: PSM.AUTO }).catch(() => {})
     }
   }
   return texts.join(OCR_PASS_SEPARATOR)
@@ -326,12 +358,10 @@ async function ocrImageUnlocked(imageBuffer: Buffer): Promise<string> {
 
 // one image at a time: the retry passes switch the shared worker's page
 // segmentation mode, so overlapping calls would trample each other
-let ocrQueue: Promise<unknown> = Promise.resolve()
+const ocrQueue = new JobQueue(21)
 
 export function ocrImage(imageBuffer: Buffer): Promise<string> {
-  const run = ocrQueue.then(() => ocrImageUnlocked(imageBuffer))
-  ocrQueue = run.catch(() => {})
-  return run
+  return ocrQueue.run(() => ocrImageUnlocked(imageBuffer))
 }
 
 // ---------------------------------------------------------------------------
@@ -690,14 +720,18 @@ export async function evaluateImage(
   // hashes and OCR text depend only on the bytes, so identical images (a raid
   // reposting one file, or the same image in several channels) are analyzed once
   const key = createHash('sha256').update(imageBuffer).digest('hex')
+  const safe = inspectImage(imageBuffer)
+  const data = 'data' in safe ? safe.data : null
   let hashes: MultiHash | null = null
-  let decodeError: string | null = null
-  try {
-    hashes = await hashCache.get(key, () => computeAllHashes(imageBuffer))
-  } catch (err) {
-    // an image this decoder can't read must not escape scanning: fall through to OCR,
-    // whose reader handles some formats the hasher doesn't
-    decodeError = err instanceof Error ? err.message : String(err)
+  let decodeError: string | null = 'error' in safe ? safe.error : null
+  if (data) {
+    try {
+      hashes = await hashCache.get(key, () => computeAllHashes(data))
+    } catch (err) {
+      // an image this decoder can't read must not escape scanning: fall through to OCR,
+      // whose reader handles some formats the hasher doesn't
+      decodeError = err instanceof Error ? err.message : String(err)
+    }
   }
 
   let bestMatch: ImageMatch | null = null
@@ -718,7 +752,7 @@ export async function evaluateImage(
   // a confident hash match is already enough to flag - skip the OCR worker (the
   // slow, single-threaded part of this pipeline) unless we actually need its signal
   const ocrSkipped = imageMatched
-  const ocrText = ocrSkipped ? '' : await ocrCache.get(key, () => ocrImage(imageBuffer)).catch(() => '')
+  const ocrText = ocrSkipped || !data ? '' : await ocrCache.get(key, () => ocrImage(data)).catch(() => '')
 
   const heuristic = scoreOcrText(ocrText)
   const textMatched = heuristic.score >= opts.ocrScoreMin
@@ -750,7 +784,8 @@ export async function evaluateAttachment(
   opts: { phashDistanceMax: number; ocrScoreMin: number },
 ): Promise<EvaluationResult> {
   if (!isAnimatedWebp(imageBuffer)) return evaluateImage(imageBuffer, knownHashes, opts)
-  const frames = await renderAnimatedWebpFrames(imageBuffer).catch(() => [])
+  const rendered = await imageJob<Uint8Array[]>({ op: 'frames', data: imageBuffer }).catch(() => [])
+  const frames = rendered.map(asBuffer)
   if (frames.length === 0) return evaluateImage(imageBuffer, knownHashes, opts)
   const results: EvaluationResult[] = []
   for (const frame of frames) {

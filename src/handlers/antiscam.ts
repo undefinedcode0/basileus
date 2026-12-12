@@ -105,6 +105,7 @@ export async function handleAntiscam(interaction: ChatInputCommandInteraction, g
     const scopedToGuild = !sharedAllowed
 
     try {
+      if (attachment.size > 8 * 1024 * 1024) throw new Error('image over 8 MB')
       const res = await fetch(attachment.url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) })
       const buffer = Buffer.from(await res.arrayBuffer())
       const { computeAllHashes } = await import('../antiscam.js')

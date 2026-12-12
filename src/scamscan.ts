@@ -2,6 +2,7 @@ import { Colors, EmbedBuilder, GuildMember, PermissionsBitField } from 'discord.
 import { evaluateAttachment, type HeuristicResult, type KnownHash, scoreOcrText } from './antiscam.js'
 import { appealFields, type AppealOffer, appealOfferText, createAppealOffer } from './appealoffer.js'
 import { recordAutomodCase } from './automodcase.js'
+import { MAX_DECODE_PIXELS } from './image-inspect.js'
 import { client } from './client.js'
 import { FETCH_TIMEOUT_MS } from './constants.js'
 import { messageLogStamp } from './messagehelpers.js'
@@ -12,7 +13,6 @@ const { deleteAppeal, getGuildSettings, listScamHashesForGuild, insertScamDetect
 
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp|bmp)$/i
 const MAX_SCAM_SCAN_BYTES = 8 * 1024 * 1024
-const MAX_SCAM_SCAN_PIXELS = 40_000_000 // guards against a small file declaring huge dimensions
 
 // skip auto-action on admins / roles at or above the bot's own - falls back to alert_only instead
 export function isSafeForAutoAction(member: GuildMember): boolean {
@@ -57,13 +57,15 @@ type ScamActionDetail = {
   hashes: { dhash: string; ahash: string; phash: string } | null
   bestMatch: { hash: KnownHash; perAlgo: { algo: string; distance: number }[]; agreeing: { algo: string; distance: number }[] } | null
   imageMatched: boolean
+  // a forward may be someone reporting a scam, so only the message goes
+  forwarded?: boolean
 }
 
 async function applyScamAction(msg: any, settings: ReturnType<typeof getGuildSettings>, detail: ScamActionDetail) {
   const member = await msg.guild.members.fetch(msg.author.id).catch(() => null)
   const canAutoAction = member ? isSafeForAutoAction(member) : false
-  const configuredAction = settings.antiscam_action as 'ban' | 'kick' | 'alert_only'
-  const actionTaken = !canAutoAction ? 'skipped_hierarchy' : configuredAction
+  const configuredAction = detail.forwarded ? 'alert_only' : (settings.antiscam_action as 'ban' | 'kick' | 'alert_only')
+  const actionTaken = detail.forwarded ? 'alert_only' : !canAutoAction ? 'skipped_hierarchy' : configuredAction
 
   await msg.delete().catch(() => {})
 
@@ -143,7 +145,9 @@ async function applyScamAction(msg: any, settings: ReturnType<typeof getGuildSet
   const logChannel = await getLogChannel(msg.guild.id, 'automod')
   if (logChannel) {
     const actionLabel =
-      actionTaken === 'skipped_hierarchy'
+      detail.forwarded
+        ? 'Forwarded message removed, no action against the user'
+        : actionTaken === 'skipped_hierarchy'
         ? 'Flagged but NOT auto-actioned (user has elevated permissions or role at/above the bot - needs manual review)'
         : actionTaken === 'ban'
         ? 'Banned'
@@ -210,13 +214,19 @@ function debugLog(msg: any, source: 'image' | 'text', result: { flagged: boolean
   )
 }
 
-async function checkImageAttachments(msg: any, settings: ReturnType<typeof getGuildSettings>): Promise<boolean> {
-  const imageAttachments = [...msg.attachments.values()].filter((a: any) => {
+async function checkImageAttachments(
+  msg: any,
+  settings: ReturnType<typeof getGuildSettings>,
+  source: any = msg,
+): Promise<boolean> {
+  const imageAttachments = [...(source.attachments?.values() ?? [])].filter((a: any) => {
     if (!(a.contentType?.startsWith('image/') || IMAGE_EXT_RE.test(a.name ?? ''))) return false
     if (a.size > MAX_SCAM_SCAN_BYTES) return false
-    // discord reports width/height for images it has already processed; a declared
-    // pixel count this large from a small file is a decompression-bomb shape, skip it
-    if (a.width && a.height && a.width * a.height > MAX_SCAM_SCAN_PIXELS) return false
+    // the header check would catch this too, but there is no need to download it
+    if (a.width && a.height && a.width * a.height > MAX_DECODE_PIXELS) {
+      logThrottled('oversize', `[antiscam] skipped an image over ${MAX_DECODE_PIXELS} pixels; not scanned`)
+      return false
+    }
     return true
   })
   if (imageAttachments.length === 0) return false
@@ -245,7 +255,8 @@ async function checkImageAttachments(msg: any, settings: ReturnType<typeof getGu
     }
 
     if (result.decodeError) {
-      const fallback = result.decodeError.startsWith('animated') ? 'not scanned' : 'scanned by OCR only'
+      const skipped = /^(animated|unsupported|image has)/.test(result.decodeError)
+      const fallback = skipped ? 'not scanned' : 'scanned by OCR only'
       logThrottled(`decode:${att.contentType ?? 'unknown'}:${result.decodeError}`, `[antiscam] could not decode ${att.contentType ?? 'image'} (${result.decodeError}); ${fallback}`)
     }
     debugLog(msg, 'image', result)
@@ -260,14 +271,19 @@ async function checkImageAttachments(msg: any, settings: ReturnType<typeof getGu
       hashes: result.hashes,
       bestMatch: result.bestMatch,
       imageMatched: result.imageMatched,
+      forwarded: source !== msg,
     })
     return true // one flagged image is enough; stop scanning
   }
   return false
 }
 
-async function checkTextContent(msg: any, settings: ReturnType<typeof getGuildSettings>): Promise<boolean> {
-  const content: string = msg.content ?? ''
+async function checkTextContent(
+  msg: any,
+  settings: ReturnType<typeof getGuildSettings>,
+  source: any = msg,
+): Promise<boolean> {
+  const content: string = source.content ?? ''
   if (!content.trim()) return false
 
   const heuristic = scoreOcrText(content, { aggressive: true })
@@ -283,6 +299,7 @@ async function checkTextContent(msg: any, settings: ReturnType<typeof getGuildSe
     hashes: null,
     bestMatch: null,
     imageMatched: false,
+    forwarded: source !== msg,
   })
   return true
 }
@@ -291,5 +308,10 @@ export async function handlePotentialScam(msg: any, settings: ReturnType<typeof 
   if (!settings.antiscam_enabled) return false
 
   if (await checkImageAttachments(msg, settings)) return true
-  return checkTextContent(msg, settings)
+  if (await checkTextContent(msg, settings)) return true
+  for (const forwarded of msg.messageSnapshots?.values() ?? []) {
+    if (await checkImageAttachments(msg, settings, forwarded)) return true
+    if (await checkTextContent(msg, settings, forwarded)) return true
+  }
+  return false
 }
