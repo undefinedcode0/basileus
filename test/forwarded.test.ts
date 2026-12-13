@@ -19,9 +19,9 @@ test('a message with no text anywhere is not treated as a forward', () => {
   }
 })
 
-test('the word, link, invite and ad filters all read forwards, and only an own message is punished', () => {
+test('every text filter and the spam guard read forwards, and only an own message is punished by the word and link filters', () => {
   const src = fs.readFileSync(new URL('../src/messagescan.ts', import.meta.url), 'utf8')
-  assert.equal(src.split('= readable(msg)').length - 1, 3)
+  assert.equal(src.split('= readable(msg)').length - 1, 4)
   assert.ok(src.includes('if (!forwarded && member.moderatable)'))
   const word = src.slice(src.indexOf('async function handleWordFilter'))
   assert.ok(word.indexOf('if (forwarded)') < word.indexOf('insertWarn.run'))

@@ -288,13 +288,15 @@ async function handleSpamWatch(msg: any, settings: ReturnType<typeof getGuildSet
   if (!member || isAutomodExempt(member)) return false
   if (isChannelExempt(getAutomodExemptions(msg.guild.id), 'spam', msg.channel.id, msg.channel.parentId)) return false
 
+  const { content } = readable(msg)
+  const files = [msg, ...(msg.messageSnapshots?.values() ?? [])].flatMap((m: any) => [...(m.attachments?.values() ?? [])])
   const hit = spamWatch.record({
     guildId: msg.guild.id,
     userId: msg.author.id,
     channelId: msg.channel.id,
     messageId: msg.id,
-    content: msg.content ?? '',
-    attachments: [...msg.attachments.values()].map((a: any) => ({ name: a.name ?? '', size: a.size ?? 0 })),
+    content,
+    attachments: files.map((a: any) => ({ name: a.name ?? '', size: a.size ?? 0 })),
     now: Date.now(),
   })
   if (!hit) return false
@@ -320,7 +322,7 @@ async function handleSpamWatch(msg: any, settings: ReturnType<typeof getGuildSet
     { name: 'Channels', value: hit.channelIds.map((id) => `<#${id}>`).join(' '), inline: true },
     { name: 'Copies', value: String(hit.entries.length), inline: true },
     { name: 'Action', value: outcome },
-    { name: 'Message', value: clip(msg.content || '(attachment only)', 1000) },
+    { name: 'Message', value: clip(content || '(attachment only)', 1000) },
   ], Colors.Orange, 'automod')
   return true
 }
