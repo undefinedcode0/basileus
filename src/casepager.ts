@@ -40,7 +40,7 @@ export function decodeCasesId(id: string): PagerState | null {
   }
 }
 
-const escapeMd = (s: string) => s.replace(/[\\*_~`|>]/g, '\\$&')
+const escapeMd = (s: string) => s.replace(/[\\*_~`|>[\]]/g, '\\$&')
 
 export function formatCaseLine(row: PagerRow): string {
   const action = row.action_type === 'ban' ? 'Ban' : 'Kick'

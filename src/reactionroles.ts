@@ -17,6 +17,10 @@ const DANGEROUS_PERMISSIONS: Array<[string, bigint]> = [
   ['Kick Members', PermissionFlagsBits.KickMembers],
   ['Moderate Members', PermissionFlagsBits.ModerateMembers],
   ['View Audit Log', PermissionFlagsBits.ViewAuditLog],
+  ['Mute Members', PermissionFlagsBits.MuteMembers],
+  ['Deafen Members', PermissionFlagsBits.DeafenMembers],
+  ['Move Members', PermissionFlagsBits.MoveMembers],
+  ['Manage Events', PermissionFlagsBits.ManageEvents],
   ['Mention Everyone', PermissionFlagsBits.MentionEveryone],
 ]
 

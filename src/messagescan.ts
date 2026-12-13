@@ -3,6 +3,7 @@ import { AD_SCORE_MIN, scoreAdText } from './adfilter.js'
 import { type AutomodFeature, isChannelExempt } from './automod.js'
 import { client } from './client.js'
 import { getLinkLists } from './linklists.js'
+import { readable } from './forwarded.js'
 import { createRequester, createUnwrapper, defangUrl, type NewcomerReason, scanLinks } from './linkscan.js'
 import { resolveLogChannelId } from './logging.js'
 import { attachmentsToJson, quoteBlock } from './messagehelpers.js'
@@ -46,7 +47,7 @@ const LINK_SCAM_TIMEOUT_MS = 60 * 60_000
 // accounts and members can't post links at all for a while, which is only deleted with a notice
 async function handleLinkScam(msg: any, settings: ReturnType<typeof getGuildSettings>): Promise<boolean> {
   if (!settings.link_filter_enabled) return false
-  const content: string = msg.content ?? ''
+  const { content, forwarded } = readable(msg)
   if (!content) return false
 
   const member: GuildMember | null = msg.member ?? (await msg.guild.members.fetch(msg.author.id).catch(() => null))
@@ -69,8 +70,8 @@ async function handleLinkScam(msg: any, settings: ReturnType<typeof getGuildSett
   const excerpt = quoteBlock(content)
 
   if (verdict.kind === 'blocked') {
-    let outcome = 'message deleted'
-    if (member.moderatable) {
+    let outcome = forwarded ? 'forwarded message deleted, no action against the user' : 'message deleted'
+    if (!forwarded && member.moderatable) {
       const ok = await member
         .timeout(LINK_SCAM_TIMEOUT_MS, 'Automod: blocked scam domain')
         .then(() => true)
@@ -120,7 +121,7 @@ async function handleAutomodMessage(msg: any, settings: ReturnType<typeof getGui
   const member: GuildMember | null = msg.member ?? (await msg.guild.members.fetch(msg.author.id).catch(() => null))
   if (!member || isAutomodExempt(member)) return
 
-  const content: string = msg.content ?? ''
+  const { content } = readable(msg)
 
   const exemptions = getAutomodExemptions(msg.guild.id)
   const exempt = (feature: AutomodFeature) => isChannelExempt(exemptions, feature, msg.channel.id, msg.channel.parentId)
@@ -213,7 +214,7 @@ export function cacheMessage(msg: any, settings: ReturnType<typeof getGuildSetti
 
 async function handleWordFilter(msg: any, settings: ReturnType<typeof getGuildSettings>): Promise<boolean> {
   if (!settings.word_filter_enabled) return false
-  const content: string = msg.content ?? ''
+  const { content, forwarded } = readable(msg)
   if (!content.trim()) return false
 
   const member: GuildMember | null = msg.member ?? (await msg.guild.members.fetch(msg.author.id).catch(() => null))
@@ -223,6 +224,17 @@ async function handleWordFilter(msg: any, settings: ReturnType<typeof getGuildSe
   if (!f) return false
 
   await msg.delete().catch(() => {})
+
+  // whoever forwards may be reporting it, so only the message goes
+  if (forwarded) {
+    await logModAction(msg.guild.id, 'Word Filter Triggered', [
+      { name: 'User', value: `${msg.author.username} (${msg.author.id})` },
+      { name: 'Channel', value: `<#${msg.channel.id}>`, inline: true },
+      { name: 'Filter', value: `#${f.id} (${f.label})`, inline: true },
+      { name: 'Action', value: 'Forwarded message removed, no warning', inline: true },
+    ], Colors.Red, 'automod')
+    return true
+  }
 
   const now = Date.now()
   const reason = wordFilterWarnReason(f)

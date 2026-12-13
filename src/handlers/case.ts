@@ -14,6 +14,7 @@ import { logModAction } from '../modlog.js'
 import { type BanListEntry, type CaseAction, UNKNOWN_MODERATOR_ID, planImport } from '../modsync.js'
 import { renderCasesPage } from '../pagers.js'
 import { store } from '../store.js'
+import { clip } from '../util.js'
 
 const { createModCases, listCaseFingerprints, getCaseByNumber, updateCaseReason, listDynoWarns, importDynoData } = store
 
@@ -58,10 +59,10 @@ export async function handleCase(interaction: ChatInputCommandInteraction, guild
     const ts = row.created_at_ms > 0 ? `<t:${Math.floor(row.created_at_ms / 1000)}:F>` : 'Unknown (not available from the ban list)'
     const moderator = row.moderator_id === '0' ? 'Unknown' : `${row.moderator_tag} (${row.moderator_id})`
     const e = embed.info(`Case #${row.case_number} - ${actionLabel}`).addFields(
-      { name: 'User', value: `${row.target_tag} (${row.target_id})`, inline: true },
-      { name: 'Moderator', value: moderator, inline: true },
+      { name: 'User', value: clip(`${row.target_tag} (${row.target_id})`), inline: true },
+      { name: 'Moderator', value: clip(moderator), inline: true },
       { name: 'Date', value: ts, inline: false },
-      { name: 'Reason', value: row.reason, inline: false },
+      { name: 'Reason', value: clip(row.reason), inline: false },
     )
     if (row.source === 'audit') e.addFields({ name: 'Source', value: 'Recorded automatically from the Discord audit log', inline: false })
     if (row.source === 'import') e.addFields({ name: 'Source', value: 'Imported from existing server history', inline: false })
@@ -177,6 +178,7 @@ export async function handleCase(interaction: ChatInputCommandInteraction, guild
     }
 
     await interaction.deferReply({ flags: MessageFlags.Ephemeral })
+    let saved = false
     try {
       const res = await fetch(file.url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) })
       if (!res.ok) throw new Error(`download failed with ${res.status}`)
@@ -195,6 +197,7 @@ export async function handleCase(interaction: ChatInputCommandInteraction, guild
         now: Date.now(),
       })
       if (!dryRun) importDynoData(plan.cases, plan.warns.map((w) => ({ ...w, guild_id: guild.id })))
+      saved = !dryRun
 
       const bans = plan.cases.filter((c) => c.action_type === 'ban').length
       const kicks = plan.cases.length - bans
@@ -218,14 +221,17 @@ export async function handleCase(interaction: ChatInputCommandInteraction, guild
             { name: dryRun ? 'Would create' : 'Created', value: `${bans} ban cases, ${kicks} kick cases, ${plan.warns.length} warnings`, inline: false },
             { name: 'Dates', value: describeDateRange(plan.cases) ?? 'No dates could be read.', inline: false },
             { name: 'Moderators', value: `${withModerator} of ${plan.cases.length} cases have the moderator's account`, inline: false },
-            { name: 'Skipped', value: skipped.join('\n'), inline: false },
+            { name: 'Skipped', value: clip(skipped.join('\n')), inline: false },
             { name: 'Notes', value: notes.join('\n'), inline: false },
           ),
         ],
       })
     } catch (err) {
       console.error('[case importfile] failed:', err)
-      await interaction.editReply({ embeds: [embed.error('Import Failed', 'Something went wrong reading or saving the file. Nothing was imported.')] })
+      const failed = saved
+        ? embed.info('Imported', 'The data was saved, but I could not show the summary. Check `/case list`.')
+        : embed.error('Import Failed', 'Something went wrong reading or saving the file. Nothing was imported.')
+      await interaction.editReply({ embeds: [failed] })
     }
     return
   }
@@ -261,16 +267,16 @@ export async function handleCase(interaction: ChatInputCommandInteraction, guild
     await interaction.reply({
       embeds: [
         embed.success(`Case #${number} Updated`).addFields(
-          { name: 'Previous Reason', value: existing.reason, inline: false },
-          { name: 'New Reason', value: newReason, inline: false },
+          { name: 'Previous Reason', value: clip(existing.reason), inline: false },
+          { name: 'New Reason', value: clip(newReason), inline: false },
         ),
       ],
       flags: MessageFlags.Ephemeral,
     })
     await logModAction(guild.id, `Case #${number} Edited`, [
       { name: 'Edited By', value: `${interaction.user.username} (${interaction.user.id})` },
-      { name: 'Previous Reason', value: existing.reason, inline: false },
-      { name: 'New Reason', value: newReason, inline: false },
+      { name: 'Previous Reason', value: clip(existing.reason), inline: false },
+      { name: 'New Reason', value: clip(newReason), inline: false },
     ])
     return
   }

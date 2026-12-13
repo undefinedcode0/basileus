@@ -122,9 +122,10 @@ export async function handleReactionrole(interaction: ChatInputCommandInteractio
 
   await interaction.deferReply({ flags: MessageFlags.Ephemeral })
   const target = await fetchReactionTarget(guild, ref)
-  if (!target) {
+  const seen = target?.channel.permissionsFor(invoker)?.has([PermissionsBitField.Flags.ViewChannel, PermissionsBitField.Flags.ReadMessageHistory])
+  if (!target || !seen) {
     await interaction.editReply({
-      embeds: [embed.error('Message Not Found', 'I could not read that message. Check the link, and that I can see the channel and its history.')],
+      embeds: [embed.error('Message Not Found', 'I could not read that message. Check the link, and that we can both see the channel and its history.')],
     })
     return
   }
