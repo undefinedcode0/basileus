@@ -16,7 +16,7 @@ run `/help` in discord for the full command list.
 
 ## defaults you should know about
 
-**antiscam is on in every server the bot joins, with action `ban`.** a flagged message is deleted, the author is dmed recovery steps (password reset, 2fa, revoke authorized apps), and then banned, along with a cleanup of their messages from the last hour. accounts with administrator, manage server or a role at or above the bot are never auto-actioned. they are logged for a human to review instead. change the action per server with `/antiscam action` (`ban`, `kick` or `alert_only`), or turn it off.
+**antiscam is on in every server the bot joins, with action `ban`.** a flagged message is deleted, the author is dmed recovery steps (password reset, 2fa, revoke authorized apps), and then banned, along with a cleanup of their messages from the last hour. accounts with administrator, manage server or a role at or above the bot are never auto-actioned. they are logged for a human to review instead. change the action per server with `/antiscam action` (`ban`, `kick` or `alert_only`), or turn it off. `alert_only` leaves the message up and only posts an alert to the log channel, so set one if you use it.
 
 everything else is off until a server admin turns it on. join gate starts in `alert` mode.
 

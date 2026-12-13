@@ -64,10 +64,12 @@ type ScamActionDetail = {
 async function applyScamAction(msg: any, settings: ReturnType<typeof getGuildSettings>, detail: ScamActionDetail) {
   const member = await msg.guild.members.fetch(msg.author.id).catch(() => null)
   const canAutoAction = member ? isSafeForAutoAction(member) : false
-  const configuredAction = detail.forwarded ? 'alert_only' : (settings.antiscam_action as 'ban' | 'kick' | 'alert_only')
-  const actionTaken = detail.forwarded ? 'alert_only' : !canAutoAction ? 'skipped_hierarchy' : configuredAction
+  // alert_only touches nothing, a forward loses the message but its sender is never punished
+  const logOnly = settings.antiscam_action === 'alert_only'
+  const actionTaken =
+    logOnly || detail.forwarded ? 'alert_only' : !canAutoAction ? 'skipped_hierarchy' : (settings.antiscam_action as 'ban' | 'kick')
 
-  await msg.delete().catch(() => {})
+  if (!logOnly) await msg.delete().catch(() => {})
 
   const banKickReason = `Automated: known scam ${detail.source} detected (${detail.reason}) - likely compromised account`
   let offer: AppealOffer = { state: 'off' }
@@ -145,7 +147,9 @@ async function applyScamAction(msg: any, settings: ReturnType<typeof getGuildSet
   const logChannel = await getLogChannel(msg.guild.id, 'automod')
   if (logChannel) {
     const actionLabel =
-      detail.forwarded
+      logOnly
+        ? 'Logged only (alert_only mode). The message is still up and needs review'
+        : detail.forwarded
         ? 'Forwarded message removed, no action against the user'
         : actionTaken === 'skipped_hierarchy'
         ? 'Flagged but NOT auto-actioned (user has elevated permissions or role at/above the bot - needs manual review)'
@@ -153,7 +157,7 @@ async function applyScamAction(msg: any, settings: ReturnType<typeof getGuildSet
         ? 'Banned'
         : actionTaken === 'kick'
         ? 'Kicked'
-        : 'Logged only (alert_only mode)'
+        : 'Logged only'
 
     const e = new EmbedBuilder()
       .setTitle(detail.source === 'image' ? 'Scam Image Detected' : 'Scam Message Detected')
@@ -162,6 +166,9 @@ async function applyScamAction(msg: any, settings: ReturnType<typeof getGuildSet
         { name: 'User', value: `${msg.author.username} (${msg.author.id})`, inline: false },
         { name: 'Channel', value: `<#${msg.channel.id}>`, inline: true },
         { name: 'Action', value: actionLabel, inline: false },
+        ...(logOnly
+          ? [{ name: 'Message link', value: `https://discord.com/channels/${msg.guild.id}/${msg.channel.id}/${msg.id}` }]
+          : []),
         ...(caseNumber !== null ? [{ name: 'Case', value: `#${caseNumber}`, inline: true }] : []),
         ...(offer.state === 'offered' ? appealFields(offer, dmSent) : []),
         { name: 'Detection reason', value: detail.reason, inline: false },
@@ -304,9 +311,7 @@ async function checkTextContent(
   return true
 }
 
-export async function handlePotentialScam(msg: any, settings: ReturnType<typeof getGuildSettings>): Promise<boolean> {
-  if (!settings.antiscam_enabled) return false
-
+async function findScam(msg: any, settings: ReturnType<typeof getGuildSettings>): Promise<boolean> {
   if (await checkImageAttachments(msg, settings)) return true
   if (await checkTextContent(msg, settings)) return true
   for (const forwarded of msg.messageSnapshots?.values() ?? []) {
@@ -314,4 +319,11 @@ export async function handlePotentialScam(msg: any, settings: ReturnType<typeof 
     if (await checkTextContent(msg, settings, forwarded)) return true
   }
   return false
+}
+
+export async function handlePotentialScam(msg: any, settings: ReturnType<typeof getGuildSettings>): Promise<boolean> {
+  if (!settings.antiscam_enabled) return false
+  const found = await findScam(msg, settings)
+  // a message that was left up still has to go through the other filters
+  return found && settings.antiscam_action !== 'alert_only'
 }
