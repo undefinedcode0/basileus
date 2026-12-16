@@ -1,0 +1,152 @@
+import { createHash, timingSafeEqual } from 'node:crypto'
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+
+const TOGGLES = {
+  antiscam: 'antiscam_enabled',
+  wordFilter: 'word_filter_enabled',
+  inviteFilter: 'invite_filter_enabled',
+  adFilter: 'ad_filter_enabled',
+  spamGuard: 'spam_filter_enabled',
+  linkFilter: 'link_filter_enabled',
+} as const
+
+const ACTIONS = ['ban', 'kick', 'alert_only'] as const
+const SNOWFLAKE = /^\d{17,20}$/
+const MAX_BODY = 2048
+const MAX_GUILD_IDS = 200
+export const MIN_SECRET_LENGTH = 32
+
+type Toggle = keyof typeof TOGGLES
+export type Action = (typeof ACTIONS)[number]
+export type DashboardColumns = Record<(typeof TOGGLES)[Toggle], number> & { antiscam_action: Action }
+export type DashboardSettings = Record<Toggle, boolean> & { antiscamAction: Action }
+export type GuildSummary = { id: string; name: string; icon: string | null }
+export type Manager = { guild: GuildSummary; username: string }
+export type Change = { name: keyof DashboardSettings; from: string; to: string }
+
+export type DashboardDeps = {
+  secret: string
+  manager(guildId: string, userId: string): Promise<Manager | null>
+  getSettings(guildId: string): DashboardColumns
+  updateSettings(guildId: string, fields: Partial<DashboardColumns>): void
+  logChange(guildId: string, userId: string, username: string, changes: Change[]): Promise<void>
+  writesPerMinute?: number
+  now?: () => number
+}
+
+class HttpError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message)
+  }
+}
+
+function toPublic(s: DashboardColumns): DashboardSettings {
+  const toggles = Object.fromEntries(Object.entries(TOGGLES).map(([name, column]) => [name, !!s[column]]))
+  return { ...(toggles as Record<Toggle, boolean>), antiscamAction: s.antiscam_action }
+}
+
+function parsePatch(body: unknown): Partial<DashboardColumns> {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, 'expected an object')
+  const fields: Partial<DashboardColumns> = {}
+  for (const [name, value] of Object.entries(body)) {
+    if (name === 'antiscamAction') {
+      if (!ACTIONS.includes(value as Action)) throw new HttpError(400, 'bad antiscamAction')
+      fields.antiscam_action = value as Action
+    } else if (Object.hasOwn(TOGGLES, name)) {
+      if (typeof value !== 'boolean') throw new HttpError(400, `${name} must be true or false`)
+      fields[TOGGLES[name as Toggle]] = value ? 1 : 0
+    } else {
+      throw new HttpError(400, 'unknown setting')
+    }
+  }
+  if (Object.keys(fields).length === 0) throw new HttpError(400, 'nothing to change')
+  return fields
+}
+
+async function readJson(req: IncomingMessage): Promise<unknown> {
+  if (!req.headers['content-type']?.startsWith('application/json')) throw new HttpError(415, 'expected json')
+  const chunks: Buffer[] = []
+  let size = 0
+  for await (const chunk of req) {
+    size += chunk.length
+    if (size > MAX_BODY) throw new HttpError(413, 'body too large')
+    chunks.push(chunk)
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString('utf8'))
+  } catch {
+    throw new HttpError(400, 'bad json')
+  }
+}
+
+function send(res: ServerResponse, status: number, body: unknown) {
+  res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+  res.end(JSON.stringify(body))
+}
+
+const digest = (value: string) => createHash('sha256').update(value).digest()
+
+export function createDashboardServer(deps: DashboardDeps) {
+  if (deps.secret.length < MIN_SECRET_LENGTH) throw new Error('dashboard secret is too short')
+  const expected = digest(`Bearer ${deps.secret}`)
+  const now = deps.now ?? Date.now
+  const limit = deps.writesPerMinute ?? 20
+  const writes = new Map<string, number[]>()
+
+  function takeWrite(userId: string) {
+    const cutoff = now() - 60_000
+    const recent = (writes.get(userId) ?? []).filter((t) => t > cutoff)
+    if (recent.length >= limit) throw new HttpError(429, 'slow down')
+    recent.push(now())
+    writes.set(userId, recent)
+  }
+
+  async function route(req: IncomingMessage): Promise<unknown> {
+    if (!timingSafeEqual(digest(req.headers.authorization ?? ''), expected)) throw new HttpError(401, 'unauthorized')
+    const userId = String(req.headers['x-user-id'] ?? '')
+    if (!SNOWFLAKE.test(userId)) throw new HttpError(400, 'bad user id')
+    const url = new URL(req.url ?? '/', 'http://localhost')
+
+    if (url.pathname === '/guilds' && req.method === 'GET') {
+      const ids = [...new Set((url.searchParams.get('ids') ?? '').split(','))].filter((id) => SNOWFLAKE.test(id))
+      const found = await Promise.all(ids.slice(0, MAX_GUILD_IDS).map((id) => deps.manager(id, userId)))
+      return { guilds: found.flatMap((m) => (m ? [m.guild] : [])) }
+    }
+
+    const guildId = /^\/guilds\/(\d{17,20})\/settings$/.exec(url.pathname)?.[1]
+    if (!guildId || (req.method !== 'GET' && req.method !== 'PATCH')) throw new HttpError(404, 'not found')
+
+    const fields = req.method === 'PATCH' ? parsePatch(await readJson(req)) : null
+    if (fields) takeWrite(userId)
+    // checked after the body is read, so a slow upload cannot outlive the permission
+    const manager = await deps.manager(guildId, userId)
+    if (!manager) throw new HttpError(404, 'not found')
+    if (!fields) return toPublic(deps.getSettings(guildId))
+
+    const before = toPublic(deps.getSettings(guildId))
+    deps.updateSettings(guildId, fields)
+    const after = toPublic(deps.getSettings(guildId))
+    const changes = (Object.keys(after) as Array<keyof DashboardSettings>)
+      .filter((name) => before[name] !== after[name])
+      .map((name) => ({ name, from: String(before[name]), to: String(after[name]) }))
+    if (changes.length) {
+      await deps
+        .logChange(guildId, userId, manager.username, changes)
+        .catch((err) => console.error('[dashboard] mod log failed:', err))
+    }
+    return after
+  }
+
+  const server = createServer((req, res) => {
+    route(req).then(
+      (body) => send(res, 200, body),
+      (err) => {
+        if (err instanceof HttpError) return send(res, err.status, { error: err.message })
+        console.error('[dashboard] request failed:', err)
+        send(res, 500, { error: 'internal error' })
+      },
+    )
+  })
+  server.requestTimeout = 10_000
+  return server
+}

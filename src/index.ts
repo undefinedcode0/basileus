@@ -21,6 +21,7 @@ import { scheduler } from './scheduledactions.js'
 import { handlePurgeTranscriptButton, PURGE_TRANSCRIPT_PREFIX } from './purgebutton.js'
 import { pruneMessageCache, pruneHistory, runBackup, pruneInviteCache } from './maintenance.js'
 import { startHeartbeat } from './heartbeat.js'
+import { startDashboard } from './dashboard.js'
 
 // ---------------------------------------------------------------------------
 // Config
@@ -35,6 +36,7 @@ const { db } = store
 client.once('clientReady', () => {
   console.log(`Logged in as ${client.user?.username}`)
   startHeartbeat(client)
+  startDashboard()
   scheduler.start()
   pruneMessageCache()
   pruneHistory()
