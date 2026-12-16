@@ -1,0 +1,14 @@
+# Copy both offsite-backup units to /etc/systemd/system/,
+# set User and WorkingDirectory to match your install.
+
+[Unit]
+Description=Basileus encrypted off-machine backup
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=wave
+WorkingDirectory=/home/wave/thecubebot
+EnvironmentFile=/etc/basileus-backup.env
+ExecStart=/usr/bin/env bash deploy/offsite-backup.sh
