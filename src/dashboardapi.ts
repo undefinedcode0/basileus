@@ -1,6 +1,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { isLogCategory, type LogCategory } from './logging.js'
+import type { WordEdit, WordList } from './wordops.js'
 
 const TOGGLES = {
   antiscam: 'antiscam_enabled',
@@ -29,6 +30,8 @@ export type LogKey = LogCategory | 'default'
 export type LogConfig = { channels: { id: string; name: string }[]; logs: Record<LogKey, string | null> }
 
 export type DashboardDeps = {
+  getWords(guildId: string): WordList
+  editWords(guildId: string, userId: string, username: string, edit: WordEdit): Promise<{ summary: string } | { problem: string }>
   getLogs(guildId: string, userId: string): Promise<LogConfig>
   setLog(guildId: string, userId: string, username: string, key: LogKey, channelId: string | null): Promise<string | null>
   secret: string
@@ -77,6 +80,17 @@ function parseLogPatch(body: unknown): { key: LogKey; channelId: string | null }
   if (channelId === null && category !== 'default') return { key: category, channelId }
   if (typeof channelId !== 'string' || !SNOWFLAKE.test(channelId)) throw new HttpError(400, 'bad channelId')
   return { key: category as LogKey, channelId }
+}
+
+function parseWordEdit(body: unknown): WordEdit {
+  const { add, label, remove, removeId, ...rest } = (body ?? {}) as Record<string, unknown>
+  const text = (v: unknown, max: number): v is string => typeof v === 'string' && v.trim().length > 0 && v.length <= max
+  const given = [add, remove, removeId].filter((v) => v !== undefined).length
+  if (Object.keys(rest).length || given !== 1) throw new HttpError(400, 'bad word edit')
+  if (text(add, 500) && text(label, 50)) return { add, label: label.trim() }
+  if (text(remove, 500) && label === undefined) return { remove }
+  if (Number.isSafeInteger(removeId) && label === undefined) return { removeId: removeId as number }
+  throw new HttpError(400, 'words are limited to 500 characters and need a label up to 50')
 }
 
 async function readJson(req: IncomingMessage): Promise<unknown> {
@@ -129,16 +143,23 @@ export function createDashboardServer(deps: DashboardDeps) {
       return { guilds: found.flatMap((m) => (m ? [m.guild] : [])) }
     }
 
-    const [, guildId, section] = /^\/guilds\/(\d{17,20})\/(settings|logs)$/.exec(url.pathname) ?? []
+    const [, guildId, section] = /^\/guilds\/(\d{17,20})\/(settings|logs|words)$/.exec(url.pathname) ?? []
     if (!guildId || (req.method !== 'GET' && req.method !== 'PATCH')) throw new HttpError(404, 'not found')
 
     const body = req.method === 'PATCH' ? await readJson(req) : undefined
     const fields = body !== undefined && section === 'settings' ? parsePatch(body) : null
     const logPatch = body !== undefined && section === 'logs' ? parseLogPatch(body) : null
+    const wordEdit = body !== undefined && section === 'words' ? parseWordEdit(body) : null
     if (body !== undefined) takeWrite(userId)
     // checked after the body is read, so a slow upload cannot outlive the permission
     const manager = await deps.manager(guildId, userId)
     if (!manager) throw new HttpError(404, 'not found')
+    if (section === 'words') {
+      if (!wordEdit) return deps.getWords(guildId)
+      const result = await deps.editWords(guildId, userId, manager.username, wordEdit)
+      if ('problem' in result) throw new HttpError(400, result.problem)
+      return { ...deps.getWords(guildId), summary: result.summary }
+    }
     if (section === 'logs') {
       if (logPatch) {
         const problem = await deps.setLog(guildId, userId, manager.username, logPatch.key, logPatch.channelId)

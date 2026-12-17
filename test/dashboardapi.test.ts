@@ -1,5 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { initDb } from '../src/db.js'
+import { createWordOps } from '../src/wordops.js'
 import type { AddressInfo } from 'node:net'
 import { createDashboardServer, type Change, type DashboardColumns, type DashboardDeps } from '../src/dashboardapi.js'
 
@@ -20,8 +22,11 @@ async function setup(overrides: Partial<DashboardDeps> = {}) {
   }
   const logs: Change[][] = []
   const moves: unknown[] = []
+  const ops = createWordOps(initDb(':memory:'))
   const server = createDashboardServer({
     secret,
+    getWords: ops.list,
+    editWords: (g, u, _n, edit) => ops.edit(g, u, edit),
     getLogs: async () => ({ channels: [], logs: { default: null, moderation: null, messages: null, automod: null, joins: null, members: null } }),
     setLog: async (_g, _u, _n, key, channelId) => {
       if (channelId === '999999999999999999') return 'nope'
@@ -130,6 +135,25 @@ test('log channels are validated and need manage server', async (t) => {
   await s.call(logPath, { patch: { category: 'joins', channelId } })
   await s.call(logPath, { patch: { category: 'joins', channelId: null } })
   assert.deepEqual(s.moves, [['joins', channelId], ['joins', null]])
+})
+
+test('words can be added and removed, and bad edits change nothing', async (t) => {
+  const s = await setup()
+  t.after(s.close)
+  const wordPath = `/guilds/${guildId}/words`
+  assert.equal((await s.call(wordPath, { user: stranger, patch: { add: 'apple', label: 'fruit' } })).status, 404)
+  for (const patch of [{}, { add: 'apple' }, { add: 'a', label: 'x', remove: 'b' }, { pattern: '.*' }, { removeId: 1.5 }, { removeId: 999 }]) {
+    assert.equal((await s.call(wordPath, { patch })).status, 400)
+  }
+  assert.deepEqual((await s.call(wordPath)).body.filters, [])
+  const added = await s.call(wordPath, { patch: { add: 'apple, banana', label: 'fruit' } })
+  assert.equal(added.status, 200)
+  const text = () => s.call(wordPath).then((r) => r.body.filters.map((f: { text: string }) => f.text).join())
+  assert.match(await text(), /apple/)
+  assert.equal((await s.call(wordPath, { patch: { remove: 'apple' } })).status, 200)
+  assert.doesNotMatch(await text(), /apple/)
+  const [first] = (await s.call(wordPath)).body.filters
+  assert.equal((await s.call(wordPath, { patch: { removeId: first.id } })).status, 200)
 })
 
 test('a failing mod log does not fail the change', async (t) => {

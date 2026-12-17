@@ -4,6 +4,22 @@ import { createDashboardServer, MIN_SECRET_LENGTH, type LogKey } from './dashboa
 import { LOG_CATEGORIES, resolveLogChannelId } from './logging.js'
 import { invalidateLogChannelCache, logChannelProblem, logModAction } from './modlog.js'
 import { store } from './store.js'
+import { createWordOps, type WordEdit } from './wordops.js'
+import { invalidateWordFilterCache } from './wordfiltercache.js'
+
+const words = createWordOps(store)
+
+async function editWords(guildId: string, userId: string, username: string, change: WordEdit) {
+  const result = await words.edit(guildId, userId, change)
+  if ('summary' in result) {
+    invalidateWordFilterCache(guildId)
+    await logModAction(guildId, 'Dashboard Word Filter Changed', [
+      { name: 'Change', value: result.summary },
+      { name: 'Moderator', value: `${username} (${userId})`, inline: true },
+    ]).catch((err) => console.error('[dashboard] mod log failed:', err))
+  }
+  return result
+}
 
 function currentLogs(guildId: string) {
   const overrides = store.getLogOverrides(guildId)
@@ -59,6 +75,8 @@ export function startDashboard() {
   const server = createDashboardServer({
     secret,
     setLog,
+    getWords: words.list,
+    editWords,
     getLogs: async (guildId, userId) => ({ channels: await visibleChannels(guildId, userId), logs: currentLogs(guildId) }),
     async manager(guildId, userId) {
       const guild = client.guilds.cache.get(guildId)
