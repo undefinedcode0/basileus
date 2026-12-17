@@ -19,8 +19,15 @@ async function setup(overrides: Partial<DashboardDeps> = {}) {
     link_filter_enabled: 0,
   }
   const logs: Change[][] = []
+  const moves: unknown[] = []
   const server = createDashboardServer({
     secret,
+    getLogs: async () => ({ channels: [], logs: { default: null, moderation: null, messages: null, automod: null, joins: null, members: null } }),
+    setLog: async (_g, _u, _n, key, channelId) => {
+      if (channelId === '999999999999999999') return 'nope'
+      moves.push([key, channelId])
+      return null
+    },
     manager: async (g, u) => (g === guildId && u === admin ? { guild: { id: g, name: 'test', icon: null }, username: 'admin' } : null),
     getSettings: () => ({ ...settings }),
     updateSettings: (_, fields) => void Object.assign(settings, fields),
@@ -40,7 +47,7 @@ async function setup(overrides: Partial<DashboardDeps> = {}) {
     return { status: res.status, body: (await res.json()) as any }
   }
 
-  return { call, settings, logs, close: () => void server.close() }
+  return { call, settings, logs, moves, close: () => void server.close() }
 }
 
 const path = `/guilds/${guildId}/settings`
@@ -107,6 +114,22 @@ test('writes are rate limited per user and the window slides', async (t) => {
   assert.equal((await s.call(path, { patch })).status, 429)
   time += 61_000
   assert.equal((await s.call(path, { patch })).status, 200)
+})
+
+test('log channels are validated and need manage server', async (t) => {
+  const s = await setup()
+  t.after(s.close)
+  const logPath = `/guilds/${guildId}/logs`
+  const channelId = '555555555555555555'
+  assert.equal((await s.call(logPath)).status, 200)
+  assert.equal((await s.call(logPath, { user: stranger, patch: { category: 'joins', channelId } })).status, 404)
+  for (const patch of [{}, { category: 'x', channelId }, { category: 'default', channelId: null }, { category: 'joins', channelId: 'junk' }, { category: 'joins', channelId, extra: 1 }, { category: 'joins', channelId: '999999999999999999' }]) {
+    assert.equal((await s.call(logPath, { patch })).status, 400)
+  }
+  assert.deepEqual(s.moves, [])
+  await s.call(logPath, { patch: { category: 'joins', channelId } })
+  await s.call(logPath, { patch: { category: 'joins', channelId: null } })
+  assert.deepEqual(s.moves, [['joins', channelId], ['joins', null]])
 })
 
 test('a failing mod log does not fail the change', async (t) => {

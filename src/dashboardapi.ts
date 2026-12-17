@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { isLogCategory, type LogCategory } from './logging.js'
 
 const TOGGLES = {
   antiscam: 'antiscam_enabled',
@@ -24,7 +25,12 @@ export type GuildSummary = { id: string; name: string; icon: string | null }
 export type Manager = { guild: GuildSummary; username: string }
 export type Change = { name: keyof DashboardSettings; from: string; to: string }
 
+export type LogKey = LogCategory | 'default'
+export type LogConfig = { channels: { id: string; name: string }[]; logs: Record<LogKey, string | null> }
+
 export type DashboardDeps = {
+  getLogs(guildId: string, userId: string): Promise<LogConfig>
+  setLog(guildId: string, userId: string, username: string, key: LogKey, channelId: string | null): Promise<string | null>
   secret: string
   manager(guildId: string, userId: string): Promise<Manager | null>
   getSettings(guildId: string): DashboardColumns
@@ -61,6 +67,16 @@ function parsePatch(body: unknown): Partial<DashboardColumns> {
   }
   if (Object.keys(fields).length === 0) throw new HttpError(400, 'nothing to change')
   return fields
+}
+
+function parseLogPatch(body: unknown): { key: LogKey; channelId: string | null } {
+  const { category, channelId, ...rest } = (body ?? {}) as Record<string, unknown>
+  if (Object.keys(rest).length || typeof category !== 'string' || (category !== 'default' && !isLogCategory(category))) {
+    throw new HttpError(400, 'bad category')
+  }
+  if (channelId === null && category !== 'default') return { key: category, channelId }
+  if (typeof channelId !== 'string' || !SNOWFLAKE.test(channelId)) throw new HttpError(400, 'bad channelId')
+  return { key: category as LogKey, channelId }
 }
 
 async function readJson(req: IncomingMessage): Promise<unknown> {
@@ -113,14 +129,23 @@ export function createDashboardServer(deps: DashboardDeps) {
       return { guilds: found.flatMap((m) => (m ? [m.guild] : [])) }
     }
 
-    const guildId = /^\/guilds\/(\d{17,20})\/settings$/.exec(url.pathname)?.[1]
+    const [, guildId, section] = /^\/guilds\/(\d{17,20})\/(settings|logs)$/.exec(url.pathname) ?? []
     if (!guildId || (req.method !== 'GET' && req.method !== 'PATCH')) throw new HttpError(404, 'not found')
 
-    const fields = req.method === 'PATCH' ? parsePatch(await readJson(req)) : null
-    if (fields) takeWrite(userId)
+    const body = req.method === 'PATCH' ? await readJson(req) : undefined
+    const fields = body !== undefined && section === 'settings' ? parsePatch(body) : null
+    const logPatch = body !== undefined && section === 'logs' ? parseLogPatch(body) : null
+    if (body !== undefined) takeWrite(userId)
     // checked after the body is read, so a slow upload cannot outlive the permission
     const manager = await deps.manager(guildId, userId)
     if (!manager) throw new HttpError(404, 'not found')
+    if (section === 'logs') {
+      if (logPatch) {
+        const problem = await deps.setLog(guildId, userId, manager.username, logPatch.key, logPatch.channelId)
+        if (problem) throw new HttpError(400, problem)
+      }
+      return deps.getLogs(guildId, userId)
+    }
     if (!fields) return toPublic(deps.getSettings(guildId))
 
     const before = toPublic(deps.getSettings(guildId))

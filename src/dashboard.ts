@@ -1,8 +1,51 @@
-import { PermissionsBitField } from 'discord.js'
+import { ChannelType, PermissionsBitField, type TextChannel } from 'discord.js'
 import { client } from './client.js'
-import { createDashboardServer, MIN_SECRET_LENGTH } from './dashboardapi.js'
-import { logModAction } from './modlog.js'
+import { createDashboardServer, MIN_SECRET_LENGTH, type LogKey } from './dashboardapi.js'
+import { LOG_CATEGORIES, resolveLogChannelId } from './logging.js'
+import { invalidateLogChannelCache, logChannelProblem, logModAction } from './modlog.js'
 import { store } from './store.js'
+
+function currentLogs(guildId: string) {
+  const overrides = store.getLogOverrides(guildId)
+  const own = Object.fromEntries(LOG_CATEGORIES.map((c) => [c, overrides[c] ?? null]))
+  return { default: store.getGuildSettings(guildId).log_channel_id, ...own } as Record<LogKey, string | null>
+}
+
+async function visibleChannels(guildId: string, userId: string) {
+  const guild = client.guilds.cache.get(guildId)
+  const member = await guild?.members.fetch(userId).catch(() => null)
+  if (!guild || !member) return []
+  return [...guild.channels.cache.values()]
+    .filter((c): c is TextChannel => c.type === ChannelType.GuildText && !!c.permissionsFor(member)?.has(PermissionsBitField.Flags.ViewChannel))
+    .sort((a, b) => a.rawPosition - b.rawPosition)
+    .map((c) => ({ id: c.id, name: c.name }))
+}
+
+async function setLog(guildId: string, userId: string, username: string, key: LogKey, channelId: string | null) {
+  const guild = client.guilds.cache.get(guildId)
+  if (!guild) return 'server not found'
+  if (channelId) {
+    if (!(await visibleChannels(guildId, userId)).some((c) => c.id === channelId)) return 'you cannot see that channel'
+    const problem = logChannelProblem(guild, channelId)
+    if (problem) return problem
+  }
+  const before = currentLogs(guildId)
+  if (before[key] === channelId) return null
+  const oldId = key === 'default' ? before.default : resolveLogChannelId(key, store.getLogOverrides(guildId), before.default)
+
+  if (key === 'default') store.updateGuildSettings(guildId, { log_channel_id: channelId })
+  else if (channelId) store.setLogOverride(guildId, key, channelId)
+  else store.clearLogOverride(guildId, key)
+  invalidateLogChannelCache(guildId)
+
+  const text = `${key} logs: ${channelId ? `<#${channelId}>` : 'no channel of their own'} (changed from the dashboard by ${username}, ${userId})`
+  const old = oldId ? guild.channels.cache.get(oldId) : null
+  if (old?.type === ChannelType.GuildText) {
+    await old.send({ content: text, allowedMentions: { parse: [] } }).catch((err) => console.warn('[dashboard] old channel notice failed:', err.message))
+  }
+  await logModAction(guildId, 'Dashboard Log Channel Changed', [{ name: 'Change', value: text }])
+  return null
+}
 
 export function startDashboard() {
   const secret = (process.env.DASHBOARD_SECRET ?? '').trim()
@@ -15,6 +58,8 @@ export function startDashboard() {
 
   const server = createDashboardServer({
     secret,
+    setLog,
+    getLogs: async (guildId, userId) => ({ channels: await visibleChannels(guildId, userId), logs: currentLogs(guildId) }),
     async manager(guildId, userId) {
       const guild = client.guilds.cache.get(guildId)
       if (!guild) return null
