@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { isLogCategory, type LogCategory } from './logging.js'
 import type { WordEdit, WordList } from './wordops.js'
 import type { CaseQuery } from './casesview.js'
+import type { TranscriptQuery } from './transcriptsview.js'
 
 const TOGGLES = {
   antiscam: 'antiscam_enabled',
@@ -31,6 +32,8 @@ export type LogKey = LogCategory | 'default'
 export type LogConfig = { channels: { id: string; name: string }[]; logs: Record<LogKey, string | null> }
 
 export type DashboardDeps = {
+  getTranscripts(guildId: string, userId: string, query: TranscriptQuery): Promise<unknown>
+  setTranscripts(guildId: string, userId: string, username: string, enabled: boolean): Promise<void>
   getCases(guildId: string, userId: string, query: CaseQuery): unknown
   getWords(guildId: string): WordList
   editWords(guildId: string, userId: string, username: string, edit: WordEdit): Promise<{ summary: string } | { problem: string }>
@@ -119,6 +122,22 @@ function parseCaseQuery(params: URLSearchParams): CaseQuery {
   }
 }
 
+function parseTranscriptQuery(params: URLSearchParams): TranscriptQuery {
+  const id = params.get('id')
+  const member = params.get('member')
+  const page = params.get('page') ?? '0'
+  if ((id && !/^\d{1,12}$/.test(id)) || (member && !SNOWFLAKE.test(member)) || !/^\d{1,5}$/.test(page)) {
+    throw new HttpError(400, 'bad query')
+  }
+  return { id: id ? Number(id) : null, member: member || null, page: Number(page) }
+}
+
+function parseEnabled(body: unknown): boolean {
+  const { enabled, ...rest } = (body ?? {}) as Record<string, unknown>
+  if (typeof enabled !== 'boolean' || Object.keys(rest).length) throw new HttpError(400, 'bad body')
+  return enabled
+}
+
 async function readJson(req: IncomingMessage): Promise<unknown> {
   if (!req.headers['content-type']?.startsWith('application/json')) throw new HttpError(415, 'expected json')
   const chunks: Buffer[] = []
@@ -169,21 +188,30 @@ export function createDashboardServer(deps: DashboardDeps) {
       return { guilds: found.flatMap((m) => (m ? [m.guild] : [])) }
     }
 
-    const [, guildId, section] = /^\/guilds\/(\d{17,20})\/(settings|logs|words|cases)$/.exec(url.pathname) ?? []
+    const [, guildId, section] = /^\/guilds\/(\d{17,20})\/(settings|logs|words|cases|transcripts)$/.exec(url.pathname) ?? []
     if (!guildId || (req.method !== 'GET' && req.method !== 'PATCH')) throw new HttpError(404, 'not found')
 
     if (section === 'cases' && req.method !== 'GET') throw new HttpError(404, 'not found')
     const caseQuery = section === 'cases' ? parseCaseQuery(url.searchParams) : null
+    const transcriptQuery = section === 'transcripts' && req.method === 'GET' ? parseTranscriptQuery(url.searchParams) : null
 
     const body = req.method === 'PATCH' ? await readJson(req) : undefined
     const fields = body !== undefined && section === 'settings' ? parsePatch(body) : null
     const logPatch = body !== undefined && section === 'logs' ? parseLogPatch(body) : null
     const wordEdit = body !== undefined && section === 'words' ? parseWordEdit(body) : null
+    const enabled = body !== undefined && section === 'transcripts' ? parseEnabled(body) : null
     if (body !== undefined) takeWrite(userId)
     // checked after the body is read, so a slow upload cannot outlive the permission
     const manager = await deps.manager(guildId, userId)
     if (!manager) throw new HttpError(404, 'not found')
     if (caseQuery) return deps.getCases(guildId, userId, caseQuery)
+    if (section === 'transcripts') {
+      if (enabled !== null) await deps.setTranscripts(guildId, userId, manager.username, enabled)
+      const query = transcriptQuery ?? { id: null, member: null, page: 0 }
+      const result = await deps.getTranscripts(guildId, userId, query)
+      if (!result) throw new HttpError(404, 'not found')
+      return result
+    }
     if (section === 'words') {
       if (!wordEdit) return deps.getWords(guildId)
       const result = await deps.editWords(guildId, userId, manager.username, wordEdit)

@@ -5,10 +5,33 @@ import { createDashboardServer, MIN_SECRET_LENGTH, type LogKey } from './dashboa
 import { LOG_CATEGORIES, resolveLogChannelId } from './logging.js'
 import { invalidateLogChannelCache, logChannelProblem, logModAction } from './modlog.js'
 import { store } from './store.js'
+import { createTranscriptViews } from './transcriptsview.js'
 import { createWordOps, type WordEdit } from './wordops.js'
 import { invalidateWordFilterCache } from './wordfiltercache.js'
 
 const words = createWordOps(store)
+const transcripts = createTranscriptViews(store)
+
+function getTranscripts(guildId: string, userId: string, query: Parameters<typeof transcripts.view>[1]) {
+  if (query.id !== null) console.log(`[dashboard] transcript ${query.id} viewed: guild ${guildId} by ${userId}`)
+  return transcripts.view(guildId, query, async (channelId) => {
+    const guild = client.guilds.cache.get(guildId)
+    const member = await guild?.members.fetch(userId).catch(() => null)
+    if (!guild || !member) return false
+    const channel = await guild.channels.fetch(channelId).catch(() => null)
+    return channel
+      ? channel.permissionsFor(member).has([PermissionsBitField.Flags.ViewChannel, PermissionsBitField.Flags.ManageMessages])
+      : member.permissions.has(PermissionsBitField.Flags.ManageGuild)
+  })
+}
+
+async function setTranscripts(guildId: string, userId: string, username: string, on: boolean) {
+  if (!transcripts.setEnabled(guildId, on)) return
+  await logModAction(guildId, 'Dashboard Transcript Viewing Changed', [
+    { name: 'Viewing', value: on ? 'enabled' : 'disabled' },
+    { name: 'Moderator', value: `${username} (${userId})`, inline: true },
+  ]).catch((err) => console.error('[dashboard] mod log failed:', err))
+}
 
 async function editWords(guildId: string, userId: string, username: string, change: WordEdit) {
   const result = await words.edit(guildId, userId, change)
@@ -76,6 +99,8 @@ export function startDashboard() {
   const server = createDashboardServer({
     secret,
     setLog,
+    getTranscripts,
+    setTranscripts,
     getWords: words.list,
     getCases: (guildId, userId, query) => {
       console.log(`[dashboard] cases viewed: guild ${guildId} by ${userId}`)

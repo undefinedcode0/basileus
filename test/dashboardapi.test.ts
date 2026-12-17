@@ -26,6 +26,8 @@ async function setup(overrides: Partial<DashboardDeps> = {}) {
   const ops = createWordOps(initDb(':memory:'))
   const server = createDashboardServer({
     secret,
+    getTranscripts: async () => ({ enabled: false }),
+    setTranscripts: async () => {},
     getWords: ops.list,
     getCases: (_g, _u, query) => query,
     editWords: (g, u, _n, edit) => ops.edit(g, u, edit),
