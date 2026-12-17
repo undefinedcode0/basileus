@@ -1,4 +1,5 @@
 import { ChannelType, PermissionsBitField, type TextChannel } from 'discord.js'
+import { listCases } from './casesview.js'
 import { client } from './client.js'
 import { createDashboardServer, MIN_SECRET_LENGTH, type LogKey } from './dashboardapi.js'
 import { LOG_CATEGORIES, resolveLogChannelId } from './logging.js'
@@ -76,6 +77,10 @@ export function startDashboard() {
     secret,
     setLog,
     getWords: words.list,
+    getCases: (guildId, userId, query) => {
+      console.log(`[dashboard] cases viewed: guild ${guildId} by ${userId}`)
+      return listCases(store, guildId, query)
+    },
     editWords,
     getLogs: async (guildId, userId) => ({ channels: await visibleChannels(guildId, userId), logs: currentLogs(guildId) }),
     async manager(guildId, userId) {

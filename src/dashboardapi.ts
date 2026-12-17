@@ -2,6 +2,7 @@ import { createHash, timingSafeEqual } from 'node:crypto'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { isLogCategory, type LogCategory } from './logging.js'
 import type { WordEdit, WordList } from './wordops.js'
+import type { CaseQuery } from './casesview.js'
 
 const TOGGLES = {
   antiscam: 'antiscam_enabled',
@@ -30,6 +31,7 @@ export type LogKey = LogCategory | 'default'
 export type LogConfig = { channels: { id: string; name: string }[]; logs: Record<LogKey, string | null> }
 
 export type DashboardDeps = {
+  getCases(guildId: string, userId: string, query: CaseQuery): unknown
   getWords(guildId: string): WordList
   editWords(guildId: string, userId: string, username: string, edit: WordEdit): Promise<{ summary: string } | { problem: string }>
   getLogs(guildId: string, userId: string): Promise<LogConfig>
@@ -93,6 +95,30 @@ function parseWordEdit(body: unknown): WordEdit {
   throw new HttpError(400, 'words are limited to 500 characters and need a label up to 50')
 }
 
+function parseCaseQuery(params: URLSearchParams): CaseQuery {
+  const read = (name: string, pattern: RegExp) => {
+    const value = params.get(name)
+    if (value && !pattern.test(value)) throw new HttpError(400, `bad ${name}`)
+    return value || null
+  }
+  const day = (name: string) => {
+    const value = read(name, /^\d{4}-\d{2}-\d{2}$/)
+    if (!value) return null
+    const ms = Date.parse(value)
+    if (Number.isNaN(ms)) throw new HttpError(400, `bad ${name}`)
+    return ms
+  }
+  const to = day('to')
+  return {
+    page: Number(read('page', /^\d{1,5}$/) ?? 0),
+    member: read('member', SNOWFLAKE),
+    moderator: read('moderator', SNOWFLAKE),
+    action: read('action', /^(ban|kick)$/) as CaseQuery['action'],
+    from: day('from'),
+    to: to === null ? null : to + 86_400_000,
+  }
+}
+
 async function readJson(req: IncomingMessage): Promise<unknown> {
   if (!req.headers['content-type']?.startsWith('application/json')) throw new HttpError(415, 'expected json')
   const chunks: Buffer[] = []
@@ -143,8 +169,11 @@ export function createDashboardServer(deps: DashboardDeps) {
       return { guilds: found.flatMap((m) => (m ? [m.guild] : [])) }
     }
 
-    const [, guildId, section] = /^\/guilds\/(\d{17,20})\/(settings|logs|words)$/.exec(url.pathname) ?? []
+    const [, guildId, section] = /^\/guilds\/(\d{17,20})\/(settings|logs|words|cases)$/.exec(url.pathname) ?? []
     if (!guildId || (req.method !== 'GET' && req.method !== 'PATCH')) throw new HttpError(404, 'not found')
+
+    if (section === 'cases' && req.method !== 'GET') throw new HttpError(404, 'not found')
+    const caseQuery = section === 'cases' ? parseCaseQuery(url.searchParams) : null
 
     const body = req.method === 'PATCH' ? await readJson(req) : undefined
     const fields = body !== undefined && section === 'settings' ? parsePatch(body) : null
@@ -154,6 +183,7 @@ export function createDashboardServer(deps: DashboardDeps) {
     // checked after the body is read, so a slow upload cannot outlive the permission
     const manager = await deps.manager(guildId, userId)
     if (!manager) throw new HttpError(404, 'not found')
+    if (caseQuery) return deps.getCases(guildId, userId, caseQuery)
     if (section === 'words') {
       if (!wordEdit) return deps.getWords(guildId)
       const result = await deps.editWords(guildId, userId, manager.username, wordEdit)

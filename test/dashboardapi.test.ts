@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { initDb } from '../src/db.js'
+import { listCases } from '../src/casesview.js'
 import { createWordOps } from '../src/wordops.js'
 import type { AddressInfo } from 'node:net'
 import { createDashboardServer, type Change, type DashboardColumns, type DashboardDeps } from '../src/dashboardapi.js'
@@ -26,6 +27,7 @@ async function setup(overrides: Partial<DashboardDeps> = {}) {
   const server = createDashboardServer({
     secret,
     getWords: ops.list,
+    getCases: (_g, _u, query) => query,
     editWords: (g, u, _n, edit) => ops.edit(g, u, edit),
     getLogs: async () => ({ channels: [], logs: { default: null, moderation: null, messages: null, automod: null, joins: null, members: null } }),
     setLog: async (_g, _u, _n, key, channelId) => {
@@ -154,6 +156,29 @@ test('words can be added and removed, and bad edits change nothing', async (t) =
   assert.doesNotMatch(await text(), /apple/)
   const [first] = (await s.call(wordPath)).body.filters
   assert.equal((await s.call(wordPath, { patch: { removeId: first.id } })).status, 200)
+})
+
+test('case filters are validated, read only and need manage server', async (t) => {
+  const s = await setup()
+  t.after(s.close)
+  const casePath = `/guilds/${guildId}/cases`
+  assert.equal((await s.call(casePath, { user: stranger })).status, 404)
+  assert.equal((await s.call(casePath, { patch: {} })).status, 404)
+  for (const bad of ['action=nuke', 'member=1', 'from=yesterday', 'page=-1', 'to=2026-99-99']) {
+    assert.equal((await s.call(`${casePath}?${bad}`)).status, 400)
+  }
+  const res = await s.call(`${casePath}?action=ban&page=2&to=2026-01-01`)
+  assert.deepEqual(res.body, { page: 2, member: null, moderator: null, action: 'ban', from: null, to: Date.parse('2026-01-02') })
+})
+
+test('cases are filtered to one server', () => {
+  const store = initDb(':memory:')
+  const base = { target_tag: 't', moderator_tag: 'm', reason: 'r', created_at_ms: 5, action_type: 'ban' as const, target_id: '1', moderator_id: '2' }
+  store.createModCase({ ...base, guild_id: 'a' })
+  store.createModCase({ ...base, guild_id: 'b' })
+  const all = { page: 0, member: null, moderator: null, action: null, from: null, to: null }
+  assert.equal(listCases(store, 'a', all).total, 1)
+  assert.equal(listCases(store, 'a', { ...all, action: 'kick' }).total, 0)
 })
 
 test('a failing mod log does not fail the change', async (t) => {
