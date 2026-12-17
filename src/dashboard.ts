@@ -13,7 +13,7 @@ const words = createWordOps(store)
 const transcripts = createTranscriptViews(store)
 
 function getTranscripts(guildId: string, userId: string, query: Parameters<typeof transcripts.view>[1]) {
-  if (query.id !== null) console.log(`[dashboard] transcript ${query.id} viewed: guild ${guildId} by ${userId}`)
+  if (query.id !== null || query.log) console.log(`[dashboard] ${query.log ? 'edit log' : `transcript ${query.id}`} viewed: guild ${guildId} by ${userId}`)
   return transcripts.view(guildId, query, async (channelId) => {
     const guild = client.guilds.cache.get(guildId)
     const member = await guild?.members.fetch(userId).catch(() => null)

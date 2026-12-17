@@ -1,6 +1,6 @@
 import type { initDb } from './db.js'
 
-export type TranscriptQuery = { id: number | null; member: string | null; page: number }
+export type TranscriptQuery = { id: number | null; member: string | null; page: number; log?: boolean }
 
 const PER_PAGE = 100
 const HEADER = /^\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC)\] (.+?) \((\d{17,20})\)(?: \[([^\]]+)\])?$/
@@ -26,8 +26,24 @@ export function createTranscriptViews(store: ReturnType<typeof initDb>) {
     return store.db.prepare(sql).run(guildId).changes > 0
   }
 
-  async function view(guildId: string, { id, member, page }: TranscriptQuery, canRead: (channelId: string) => Promise<boolean>) {
+  async function edits(guildId: string, member: string | null, page: number, canRead: (channelId: string) => Promise<boolean>) {
+    const channels = store.db.prepare('SELECT DISTINCT channel_id AS id FROM audit_logs WHERE guild_id = ?').all(guildId) as { id: string }[]
+    const allowed = await Promise.all(channels.map((c) => canRead(c.id)))
+    const rows = store.db
+      .prepare(
+        `SELECT event_type AS type, channel_id AS channelId, author_id AS authorId, author_tag AS author,
+          content_before AS before, content_after AS after, event_at_ms AS at
+        FROM audit_logs WHERE guild_id = @guildId AND (@member IS NULL OR author_id = @member)
+          AND channel_id IN (SELECT value FROM json_each(@channels))
+        ORDER BY id DESC LIMIT ${PER_PAGE + 1} OFFSET @offset`,
+      )
+      .all({ guildId, member, channels: JSON.stringify(channels.filter((_, i) => allowed[i]).map((c) => c.id)), offset: page * PER_PAGE })
+    return { enabled: true, edits: rows.slice(0, PER_PAGE), more: rows.length > PER_PAGE }
+  }
+
+  async function view(guildId: string, { id, member, page, log }: TranscriptQuery, canRead: (channelId: string) => Promise<boolean>) {
     if (!enabled(guildId)) return { enabled: false }
+    if (log) return edits(guildId, member, page, canRead)
     if (id === null) {
       const rows = store.db
         .prepare(

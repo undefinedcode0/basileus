@@ -24,4 +24,12 @@ test('transcripts are off by default and checked per channel', async () => {
   assert.equal(await views.view('a', query, async () => false), null)
   assert.equal(await views.view('b', query, yes), null)
   assert.equal((await views.view('a', query, yes))?.messages?.length, 1)
+
+  store.db
+    .prepare("INSERT INTO audit_logs (event_type, message_id, guild_id, channel_id, author_id, event_at_ms) VALUES ('delete', 'm', ?, ?, 'u', 1)")
+    .run('a', 'c')
+  const log = { id: null, member: null, page: 0, log: true }
+  assert.equal((await views.view('a', log, yes))?.edits?.length, 1)
+  assert.equal((await views.view('a', log, async () => false))?.edits?.length, 0)
+  assert.equal((await views.view('b', log, yes))?.edits?.length, 0)
 })

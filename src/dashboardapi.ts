@@ -129,7 +129,7 @@ function parseTranscriptQuery(params: URLSearchParams): TranscriptQuery {
   if ((id && !/^\d{1,12}$/.test(id)) || (member && !SNOWFLAKE.test(member)) || !/^\d{1,5}$/.test(page)) {
     throw new HttpError(400, 'bad query')
   }
-  return { id: id ? Number(id) : null, member: member || null, page: Number(page) }
+  return { id: id ? Number(id) : null, member: member || null, page: Number(page), log: params.get('log') === '1' }
 }
 
 function parseEnabled(body: unknown): boolean {
