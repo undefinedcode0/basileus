@@ -59,7 +59,7 @@ test('a failed kick releases the moderator action limit and stops before the cas
 
 
 test('the appeal buttons and reject modal are routed before slash commands are handled', () => {
-  const router = after("client.on('interactionCreate'", 1500)
+  const router = after("client.on('interactionCreate'", 2000)
   const button = router.indexOf("isButton() && interaction.customId.startsWith('appeal:')")
   const modal = router.indexOf("isModalSubmit() && interaction.customId.startsWith('appeal:')")
   const slash = router.indexOf('isChatInputCommand()')

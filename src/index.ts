@@ -19,6 +19,7 @@ import './voteevents.js'
 import { handleAppealButton, handleAppealRejectModal, handleFilterPageButton, handleCasesButton, handleVoteMuteButton } from './buttons.js'
 import { scheduler } from './scheduledactions.js'
 import { handlePurgeTranscriptButton, PURGE_TRANSCRIPT_PREFIX } from './purgebutton.js'
+import { DASH_ACTION_PREFIX, handleDashActionButton } from './modactions.js'
 import { pruneMessageCache, pruneHistory, runBackup, pruneInviteCache } from './maintenance.js'
 import { startHeartbeat } from './heartbeat.js'
 import { startDashboard } from './dashboard.js'
@@ -79,6 +80,11 @@ client.on('interactionCreate', async (interaction) => {
     await handleVoteMuteButton(interaction).catch((err) => console.error('[votemute] button handler error:', err))
     return
   }
+  if (interaction.isButton() && interaction.customId.startsWith(DASH_ACTION_PREFIX)) {
+    await handleDashActionButton(interaction).catch((err) => console.error('[dashboard] confirm failed:', err))
+    return
+  }
+
   if (interaction.isButton() && interaction.customId.startsWith(PURGE_TRANSCRIPT_PREFIX)) {
     await handlePurgeTranscriptButton(interaction).catch((err) => console.error('[purge] transcript button error:', err))
     return

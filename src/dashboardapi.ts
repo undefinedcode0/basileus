@@ -4,6 +4,7 @@ import { isLogCategory, type LogCategory } from './logging.js'
 import type { WordEdit, WordList } from './wordops.js'
 import type { CaseQuery } from './casesview.js'
 import type { TranscriptQuery } from './transcriptsview.js'
+import type { ActionRequest } from './modactions.js'
 
 const TOGGLES = {
   antiscam: 'antiscam_enabled',
@@ -32,6 +33,7 @@ export type LogKey = LogCategory | 'default'
 export type LogConfig = { channels: { id: string; name: string }[]; logs: Record<LogKey, string | null> }
 
 export type DashboardDeps = {
+  requestAction(guildId: string, userId: string, request: ActionRequest): Promise<string | null>
   getTranscripts(guildId: string, userId: string, query: TranscriptQuery): Promise<unknown>
   setTranscripts(guildId: string, userId: string, username: string, enabled: boolean): Promise<void>
   getCases(guildId: string, userId: string, query: CaseQuery): unknown
@@ -138,6 +140,20 @@ function parseEnabled(body: unknown): boolean {
   return enabled
 }
 
+function parseAction(body: unknown): ActionRequest {
+  const { action, targetId, reason, duration = null, ...rest } = (body ?? {}) as Record<string, unknown>
+  if (
+    Object.keys(rest).length ||
+    (action !== 'warn' && action !== 'timeout' && action !== 'kick') ||
+    typeof targetId !== 'string' || !SNOWFLAKE.test(targetId) ||
+    typeof reason !== 'string' || !reason.trim() || reason.length > 400 ||
+    (duration !== null && (typeof duration !== 'string' || duration.length > 10))
+  ) {
+    throw new HttpError(400, 'need an action, a member id and a reason up to 400 characters')
+  }
+  return { action, targetId, reason: reason.trim(), duration }
+}
+
 async function readJson(req: IncomingMessage): Promise<unknown> {
   if (!req.headers['content-type']?.startsWith('application/json')) throw new HttpError(415, 'expected json')
   const chunks: Buffer[] = []
@@ -188,7 +204,7 @@ export function createDashboardServer(deps: DashboardDeps) {
       return { guilds: found.flatMap((m) => (m ? [m.guild] : [])) }
     }
 
-    const [, guildId, section] = /^\/guilds\/(\d{17,20})\/(settings|logs|words|cases|transcripts)$/.exec(url.pathname) ?? []
+    const [, guildId, section] = /^\/guilds\/(\d{17,20})\/(settings|logs|words|cases|transcripts|actions)$/.exec(url.pathname) ?? []
     if (!guildId || (req.method !== 'GET' && req.method !== 'PATCH')) throw new HttpError(404, 'not found')
 
     if (section === 'cases' && req.method !== 'GET') throw new HttpError(404, 'not found')
@@ -200,10 +216,17 @@ export function createDashboardServer(deps: DashboardDeps) {
     const logPatch = body !== undefined && section === 'logs' ? parseLogPatch(body) : null
     const wordEdit = body !== undefined && section === 'words' ? parseWordEdit(body) : null
     const enabled = body !== undefined && section === 'transcripts' ? parseEnabled(body) : null
+    if (section === 'actions' && req.method !== 'PATCH') throw new HttpError(404, 'not found')
+    const actionRequest = body !== undefined && section === 'actions' ? parseAction(body) : null
     if (body !== undefined) takeWrite(userId)
     // checked after the body is read, so a slow upload cannot outlive the permission
     const manager = await deps.manager(guildId, userId)
     if (!manager) throw new HttpError(404, 'not found')
+    if (actionRequest) {
+      const problem = await deps.requestAction(guildId, userId, actionRequest)
+      if (problem) throw new HttpError(400, problem)
+      return { requested: true }
+    }
     if (caseQuery) return deps.getCases(guildId, userId, caseQuery)
     if (section === 'transcripts') {
       if (enabled !== null) await deps.setTranscripts(guildId, userId, manager.username, enabled)

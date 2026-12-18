@@ -5,6 +5,7 @@ import { createDashboardServer, MIN_SECRET_LENGTH, type LogKey } from './dashboa
 import { LOG_CATEGORIES, resolveLogChannelId } from './logging.js'
 import { invalidateLogChannelCache, logChannelProblem, logModAction } from './modlog.js'
 import { store } from './store.js'
+import { requestAction } from './modactions.js'
 import { createTranscriptViews } from './transcriptsview.js'
 import { createWordOps, type WordEdit } from './wordops.js'
 import { invalidateWordFilterCache } from './wordfiltercache.js'
@@ -99,6 +100,7 @@ export function startDashboard() {
   const server = createDashboardServer({
     secret,
     setLog,
+    requestAction,
     getTranscripts,
     setTranscripts,
     getWords: words.list,

@@ -26,6 +26,7 @@ async function setup(overrides: Partial<DashboardDeps> = {}) {
   const ops = createWordOps(initDb(':memory:'))
   const server = createDashboardServer({
     secret,
+    requestAction: async (_g, _u, request) => (request.targetId === '999999999999999999' ? 'nope' : null),
     getTranscripts: async () => ({ enabled: false }),
     setTranscripts: async () => {},
     getWords: ops.list,
@@ -181,6 +182,21 @@ test('cases are filtered to one server', () => {
   const all = { page: 0, member: null, moderator: null, action: null, from: null, to: null }
   assert.equal(listCases(store, 'a', all).total, 1)
   assert.equal(listCases(store, 'a', { ...all, action: 'kick' }).total, 0)
+})
+
+test('member action requests are validated and need manage server', async (t) => {
+  const s = await setup()
+  t.after(s.close)
+  const path = `/guilds/${guildId}/actions`
+  const target = '555555555555555555'
+  const good = { action: 'warn', targetId: target, reason: 'spam' }
+  assert.equal((await s.call(path, { user: stranger, patch: good })).status, 404)
+  assert.equal((await s.call(path)).status, 404)
+  for (const patch of [{}, { ...good, action: 'ban' }, { ...good, targetId: '1' }, { ...good, reason: ' ' }, { ...good, reason: 'x'.repeat(401) }, { ...good, extra: 1 }, { ...good, duration: 5 }]) {
+    assert.equal((await s.call(path, { patch })).status, 400)
+  }
+  assert.equal((await s.call(path, { patch: { ...good, targetId: '999999999999999999' } })).status, 400)
+  assert.deepEqual((await s.call(path, { patch: { ...good, action: 'timeout', duration: '10m' } })).body, { requested: true })
 })
 
 test('a failing mod log does not fail the change', async (t) => {
