@@ -9,6 +9,7 @@ import { createDashboardServer, type Change, type DashboardColumns, type Dashboa
 const secret = 's'.repeat(32)
 const admin = '111111111111111111'
 const stranger = '222222222222222222'
+const listed = '666666666666666666'
 const guildId = '333333333333333333'
 
 async function setup(overrides: Partial<DashboardDeps> = {}) {
@@ -23,6 +24,7 @@ async function setup(overrides: Partial<DashboardDeps> = {}) {
   }
   const logs: Change[][] = []
   const moves: unknown[] = []
+  const edits: unknown[] = []
   const ops = createWordOps(initDb(':memory:'))
   const server = createDashboardServer({
     secret,
@@ -38,7 +40,16 @@ async function setup(overrides: Partial<DashboardDeps> = {}) {
       moves.push([key, channelId])
       return null
     },
-    manager: async (g, u) => (g === guildId && u === admin ? { guild: { id: g, name: 'test', icon: null }, username: 'admin' } : null),
+    manager: async (g, u) =>
+      g === guildId && (u === admin || u === listed)
+        ? { guild: { id: g, name: 'test', icon: null }, username: u === admin ? 'admin' : 'listed', role: u === admin ? 'manager' : 'listed' }
+        : null,
+    listedGuilds: (u) => (u === listed ? [guildId] : []),
+    getAccess: () => [],
+    editAccess: async (_g, _u, _n, edit) => {
+      edits.push(edit)
+      return 'add' in edit && edit.add === '999999999999999999' ? { problem: 'nope' } : { summary: 'ok' }
+    },
     getSettings: () => ({ ...settings }),
     updateSettings: (_, fields) => void Object.assign(settings, fields),
     logChange: async (_g, _u, _n, changes) => void logs.push(changes),
@@ -57,7 +68,7 @@ async function setup(overrides: Partial<DashboardDeps> = {}) {
     return { status: res.status, body: (await res.json()) as any }
   }
 
-  return { call, settings, logs, moves, close: () => void server.close() }
+  return { call, settings, logs, moves, edits, close: () => void server.close() }
 }
 
 const path = `/guilds/${guildId}/settings`
@@ -78,7 +89,7 @@ test('only servers the user manages are listed', async (t) => {
   const s = await setup()
   t.after(s.close)
   const res = await s.call(`/guilds?ids=${guildId},444444444444444444,junk`)
-  assert.deepEqual(res.body.guilds, [{ id: guildId, name: 'test', icon: null }])
+  assert.deepEqual(res.body.guilds, [{ id: guildId, name: 'test', icon: null, role: 'manager' }])
   assert.deepEqual((await s.call(`/guilds?ids=${guildId}`, { user: stranger })).body.guilds, [])
 })
 
@@ -197,6 +208,41 @@ test('member action requests are validated and need manage server', async (t) =>
   }
   assert.equal((await s.call(path, { patch: { ...good, targetId: '999999999999999999' } })).status, 400)
   assert.deepEqual((await s.call(path, { patch: { ...good, action: 'timeout', duration: '10m' } })).body, { requested: true })
+})
+
+test('a listed user sees the server and only the sections they may use', async (t) => {
+  const s = await setup()
+  t.after(s.close)
+  const base = `/guilds/${guildId}`
+  const channelId = '555555555555555555'
+  assert.deepEqual((await s.call('/guilds?ids=', { user: listed })).body.guilds, [{ id: guildId, name: 'test', icon: null, role: 'listed' }])
+  for (const section of ['settings', 'words', 'access']) assert.equal((await s.call(`${base}/${section}`, { user: listed })).status, 403)
+  assert.equal((await s.call(`${base}/settings`, { user: listed, patch: { antiscam: false } })).status, 403)
+  assert.equal((await s.call(`${base}/words`, { user: listed, patch: { add: 'apple', label: 'fruit' } })).status, 403)
+  assert.equal((await s.call(`${base}/logs`, { user: listed, patch: { category: 'joins', channelId } })).status, 403)
+  assert.equal((await s.call(`${base}/transcripts`, { user: listed, patch: { enabled: true } })).status, 403)
+  assert.equal(s.settings.antiscam_enabled, 1)
+  assert.deepEqual(s.moves, [])
+  for (const section of ['cases', 'logs', 'transcripts']) assert.equal((await s.call(`${base}/${section}`, { user: listed })).status, 200)
+  assert.deepEqual((await s.call(`${base}/logs`, { user: listed })).body.logs, {})
+  assert.equal((await s.call(`${base}/actions`, { user: listed, patch: { action: 'warn', targetId: channelId, reason: 'spam' } })).status, 200)
+})
+
+test('the access list is managed by managers only and edits are validated', async (t) => {
+  const s = await setup()
+  t.after(s.close)
+  const accessPath = `/guilds/${guildId}/access`
+  const target = '555555555555555555'
+  assert.equal((await s.call(accessPath, { user: stranger })).status, 404)
+  assert.equal((await s.call(accessPath, { user: listed, patch: { add: listed } })).status, 403)
+  for (const patch of [{}, { add: 'x' }, { add: target, remove: target }, { add: target, extra: 1 }, { remove: 5 }]) {
+    assert.equal((await s.call(accessPath, { patch })).status, 400)
+  }
+  assert.deepEqual(s.edits, [])
+  assert.equal((await s.call(accessPath, { patch: { add: '999999999999999999' } })).status, 400)
+  assert.deepEqual((await s.call(accessPath, { patch: { add: target } })).body, { users: [], summary: 'ok' })
+  assert.equal((await s.call(accessPath, { patch: { remove: target } })).status, 200)
+  assert.deepEqual(s.edits, [{ add: '999999999999999999' }, { add: target }, { remove: target }])
 })
 
 test('a failing mod log does not fail the change', async (t) => {

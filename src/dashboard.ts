@@ -6,12 +6,14 @@ import { LOG_CATEGORIES, resolveLogChannelId } from './logging.js'
 import { invalidateLogChannelCache, logChannelProblem, logModAction } from './modlog.js'
 import { store } from './store.js'
 import { requestAction } from './modactions.js'
+import { createAccessList, MAX_LISTED, type AccessEdit } from './accesslist.js'
 import { createTranscriptViews } from './transcriptsview.js'
 import { createWordOps, type WordEdit } from './wordops.js'
 import { invalidateWordFilterCache } from './wordfiltercache.js'
 
 const words = createWordOps(store)
 const transcripts = createTranscriptViews(store)
+const access = createAccessList(store)
 
 function getTranscripts(guildId: string, userId: string, query: Parameters<typeof transcripts.view>[1]) {
   if (query.id !== null || query.log) console.log(`[dashboard] ${query.log ? 'edit log' : `transcript ${query.id}`} viewed: guild ${guildId} by ${userId}`)
@@ -44,6 +46,27 @@ async function editWords(guildId: string, userId: string, username: string, chan
     ]).catch((err) => console.error('[dashboard] mod log failed:', err))
   }
   return result
+}
+
+async function editAccess(guildId: string, userId: string, username: string, edit: AccessEdit): Promise<{ summary: string } | { problem: string }> {
+  let summary: string
+  if ('add' in edit) {
+    const member = await client.guilds.cache.get(guildId)?.members.fetch(edit.add).catch(() => null)
+    if (!member) return { problem: 'that user is not in this server' }
+    if (member.user.bot) return { problem: 'bots cannot be added' }
+    const result = access.add(guildId, member.id, member.user.username, userId)
+    if (result === 'exists') return { problem: 'that person is already on the list' }
+    if (result === 'full') return { problem: `the list is limited to ${MAX_LISTED} people` }
+    summary = `added ${member.user.username} (${member.id})`
+  } else {
+    if (!access.remove(guildId, edit.remove)) return { problem: 'that person is not on the list' }
+    summary = `removed ${edit.remove}`
+  }
+  await logModAction(guildId, 'Dashboard Access List Changed', [
+    { name: 'Change', value: summary },
+    { name: 'Moderator', value: `${username} (${userId})`, inline: true },
+  ]).catch((err) => console.error('[dashboard] mod log failed:', err))
+  return { summary }
 }
 
 function currentLogs(guildId: string) {
@@ -114,9 +137,14 @@ export function startDashboard() {
       const guild = client.guilds.cache.get(guildId)
       if (!guild) return null
       const member = await guild.members.fetch(userId).catch(() => null)
-      if (!member?.permissions.has(PermissionsBitField.Flags.ManageGuild)) return null
-      return { guild: { id: guild.id, name: guild.name, icon: guild.icon }, username: member.user.username }
+      if (!member) return null
+      const role = member.permissions.has(PermissionsBitField.Flags.ManageGuild) ? 'manager' : access.has(guildId, userId) ? 'listed' : null
+      if (!role) return null
+      return { guild: { id: guild.id, name: guild.name, icon: guild.icon }, username: member.user.username, role }
     },
+    listedGuilds: access.guildsFor,
+    getAccess: access.list,
+    editAccess,
     getSettings: store.getGuildSettings,
     updateSettings: store.updateGuildSettings,
     logChange: (guildId, userId, username, changes) =>

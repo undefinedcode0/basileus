@@ -5,6 +5,7 @@ import type { WordEdit, WordList } from './wordops.js'
 import type { CaseQuery } from './casesview.js'
 import type { TranscriptQuery } from './transcriptsview.js'
 import type { ActionRequest } from './modactions.js'
+import type { AccessEdit, AccessEntry } from './accesslist.js'
 
 const TOGGLES = {
   antiscam: 'antiscam_enabled',
@@ -26,7 +27,8 @@ export type Action = (typeof ACTIONS)[number]
 export type DashboardColumns = Record<(typeof TOGGLES)[Toggle], number> & { antiscam_action: Action }
 export type DashboardSettings = Record<Toggle, boolean> & { antiscamAction: Action }
 export type GuildSummary = { id: string; name: string; icon: string | null }
-export type Manager = { guild: GuildSummary; username: string }
+export type Role = 'manager' | 'listed'
+export type Manager = { guild: GuildSummary; username: string; role: Role }
 export type Change = { name: keyof DashboardSettings; from: string; to: string }
 
 export type LogKey = LogCategory | 'default'
@@ -43,6 +45,9 @@ export type DashboardDeps = {
   setLog(guildId: string, userId: string, username: string, key: LogKey, channelId: string | null): Promise<string | null>
   secret: string
   manager(guildId: string, userId: string): Promise<Manager | null>
+  listedGuilds(userId: string): string[]
+  getAccess(guildId: string): AccessEntry[]
+  editAccess(guildId: string, userId: string, username: string, edit: AccessEdit): Promise<{ summary: string } | { problem: string }>
   getSettings(guildId: string): DashboardColumns
   updateSettings(guildId: string, fields: Partial<DashboardColumns>): void
   logChange(guildId: string, userId: string, username: string, changes: Change[]): Promise<void>
@@ -154,6 +159,15 @@ function parseAction(body: unknown): ActionRequest {
   return { action, targetId, reason: reason.trim(), duration }
 }
 
+function parseAccessEdit(body: unknown): AccessEdit {
+  const { add, remove, ...rest } = (body ?? {}) as Record<string, unknown>
+  const id = (v: unknown): v is string => typeof v === 'string' && SNOWFLAKE.test(v)
+  if (Object.keys(rest).length) throw new HttpError(400, 'bad access edit')
+  if (id(add) && remove === undefined) return { add }
+  if (id(remove) && add === undefined) return { remove }
+  throw new HttpError(400, 'need one user id to add or remove')
+}
+
 async function readJson(req: IncomingMessage): Promise<unknown> {
   if (!req.headers['content-type']?.startsWith('application/json')) throw new HttpError(415, 'expected json')
   const chunks: Buffer[] = []
@@ -199,12 +213,13 @@ export function createDashboardServer(deps: DashboardDeps) {
     const url = new URL(req.url ?? '/', 'http://localhost')
 
     if (url.pathname === '/guilds' && req.method === 'GET') {
-      const ids = [...new Set((url.searchParams.get('ids') ?? '').split(','))].filter((id) => SNOWFLAKE.test(id))
+      const asked = (url.searchParams.get('ids') ?? '').split(',')
+      const ids = [...new Set([...asked, ...deps.listedGuilds(userId)])].filter((id) => SNOWFLAKE.test(id))
       const found = await Promise.all(ids.slice(0, MAX_GUILD_IDS).map((id) => deps.manager(id, userId)))
-      return { guilds: found.flatMap((m) => (m ? [m.guild] : [])) }
+      return { guilds: found.flatMap((m) => (m ? [{ ...m.guild, role: m.role }] : [])) }
     }
 
-    const [, guildId, section] = /^\/guilds\/(\d{17,20})\/(settings|logs|words|cases|transcripts|actions)$/.exec(url.pathname) ?? []
+    const [, guildId, section] = /^\/guilds\/(\d{17,20})\/(settings|logs|words|cases|transcripts|actions|access)$/.exec(url.pathname) ?? []
     if (!guildId || (req.method !== 'GET' && req.method !== 'PATCH')) throw new HttpError(404, 'not found')
 
     if (section === 'cases' && req.method !== 'GET') throw new HttpError(404, 'not found')
@@ -218,10 +233,21 @@ export function createDashboardServer(deps: DashboardDeps) {
     const enabled = body !== undefined && section === 'transcripts' ? parseEnabled(body) : null
     if (section === 'actions' && req.method !== 'PATCH') throw new HttpError(404, 'not found')
     const actionRequest = body !== undefined && section === 'actions' ? parseAction(body) : null
+    const accessEdit = body !== undefined && section === 'access' ? parseAccessEdit(body) : null
     if (body !== undefined) takeWrite(userId)
     // checked after the body is read, so a slow upload cannot outlive the permission
     const manager = await deps.manager(guildId, userId)
     if (!manager) throw new HttpError(404, 'not found')
+    const mayManage = manager.role === 'manager'
+    const managerOnly =
+      section === 'settings' || section === 'words' || section === 'access' || (req.method === 'PATCH' && (section === 'logs' || section === 'transcripts'))
+    if (managerOnly && !mayManage) throw new HttpError(403, 'only people with manage server can do that')
+    if (section === 'access') {
+      if (!accessEdit) return { users: deps.getAccess(guildId) }
+      const result = await deps.editAccess(guildId, userId, manager.username, accessEdit)
+      if ('problem' in result) throw new HttpError(400, result.problem)
+      return { users: deps.getAccess(guildId), summary: result.summary }
+    }
     if (actionRequest) {
       const problem = await deps.requestAction(guildId, userId, actionRequest)
       if (problem) throw new HttpError(400, problem)
@@ -246,7 +272,8 @@ export function createDashboardServer(deps: DashboardDeps) {
         const problem = await deps.setLog(guildId, userId, manager.username, logPatch.key, logPatch.channelId)
         if (problem) throw new HttpError(400, problem)
       }
-      return deps.getLogs(guildId, userId)
+      const config = await deps.getLogs(guildId, userId)
+      return mayManage ? config : { channels: config.channels, logs: {} }
     }
     if (!fields) return toPublic(deps.getSettings(guildId))
 
