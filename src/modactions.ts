@@ -1,14 +1,15 @@
 import { randomUUID } from 'node:crypto'
 import { ActionRowBuilder, ButtonBuilder, type ButtonInteraction, ButtonStyle, ChannelType, type Guild, MessageFlags, PermissionsBitField } from 'discord.js'
 import { botActionError } from './botcheck.js'
+import { executeBan } from './banexec.js'
 import { client } from './client.js'
 import { hierarchyError, modActionLimitError, modActionLimiter } from './modguards.js'
 import { logChannelProblem, logModAction } from './modlog.js'
 import { resolveLogChannelId } from './logging.js'
 import { store } from './store.js'
-import { formatDuration, MOD_ACTION_DM, parseDuration } from './util.js'
+import { formatDuration, MAX_TEMPBAN_MS, MOD_ACTION_DM, parseDuration, parseDurationUpTo } from './util.js'
 
-export type ActionRequest = { action: 'warn' | 'timeout' | 'kick'; targetId: string; reason: string; duration: string | null }
+export type ActionRequest = { action: 'warn' | 'timeout' | 'kick' | 'ban'; targetId: string; reason: string; duration: string | null }
 
 export const DASH_ACTION_PREFIX = 'dashact:'
 const TTL_MS = 5 * 60_000
@@ -18,19 +19,22 @@ const NEEDED = {
   warn: PermissionsBitField.Flags.ModerateMembers,
   timeout: PermissionsBitField.Flags.ModerateMembers,
   kick: PermissionsBitField.Flags.KickMembers,
+  ban: PermissionsBitField.Flags.BanMembers,
 }
 
 async function check(guild: Guild, userId: string, { action, targetId, duration }: ActionRequest) {
   const actor = await guild.members.fetch(userId).catch(() => null)
   if (!actor?.permissions.has(NEEDED[action])) return { problem: 'you do not have permission for that action' }
   const target = await guild.members.fetch(targetId).catch(() => null)
-  if (!target) return { problem: 'that user is not in this server' }
-  const ms = action === 'timeout' ? parseDuration(duration ?? '') : null
+  if (!target && action !== 'ban') return { problem: 'that user is not in this server' }
+  const ms =
+    action === 'timeout' ? parseDuration(duration ?? '') : action === 'ban' && duration ? parseDurationUpTo(duration, MAX_TEMPBAN_MS) : null
   if (action === 'timeout' && !ms) return { problem: 'use a duration like 10m, 2h or 1d (max 28d)' }
+  if (action === 'ban' && duration && !ms) return { problem: 'use a duration like 12h, 3d or 2w (max 365d), or leave it empty for a permanent ban' }
   const problem =
-    hierarchyError(actor, target) ??
-    (action === 'kick' ? await botActionError(guild, target, 'kick') : null) ??
-    (action === 'timeout' && !target.moderatable ? 'i cannot time out that user' : null)
+    (target ? hierarchyError(actor, target) : null) ??
+    (action === 'kick' || action === 'ban' ? await botActionError(guild, target, action) : null) ??
+    (action === 'timeout' && !target?.moderatable ? 'i cannot time out that user' : null)
   return problem ? { problem } : { problem: null, actor, target, ms }
 }
 
@@ -74,6 +78,25 @@ export async function handleDashActionButton(interaction: ButtonInteraction) {
   if (checked.problem !== null) return void (await interaction.editReply(checked.problem))
   const { actor, target, ms } = checked
   const { action, reason } = request
+
+  if (action === 'ban') {
+    const user = target?.user ?? (await client.users.fetch(request.targetId).catch(() => null))
+    const limit = await modActionLimitError(guild, actor, 'ban', request.targetId)
+    if (limit || !user) return void (await interaction.editReply(limit ?? 'that user does not exist'))
+    const result = await executeBan({
+      guild,
+      target: user,
+      actorId: actor.id,
+      actorTag: actor.user.username,
+      reason,
+      deleteDays: 0,
+      banMs: ms,
+      appealWanted: !ms,
+    })
+    if (result.done) await interaction.message.edit({ components: [] }).catch(() => {})
+    return void (await interaction.editReply(result.done ? 'done.' : 'that failed. check the member and the case list before retrying.'))
+  }
+  if (!target) return void (await interaction.editReply('that user is not in this server'))
 
   if (action === 'kick') {
     const limit = await modActionLimitError(guild, actor, 'kick', target.id)

@@ -41,7 +41,7 @@ test('ban only drops the new appeal and releases the action limit when the remov
   const failure = block.slice(remove, record)
   assert.ok(failure.includes('deleteAppeal.run('), 'ban: the failure path drops the appeal')
   assert.ok(failure.includes('modActionLimiter.release('), 'ban: the failure path releases the limit')
-  assert.match(failure, /\n    return\n/, 'ban: the failure path stops before any bookkeeping')
+  assert.match(failure, /\n    return \{ done: false \}\n/, 'ban: the failure path stops before any bookkeeping')
   assert.equal(block.split('deleteAppeal.run(').length - 1, 1)
   assert.equal(block.split('modActionLimiter.release(').length - 1, 1)
 })

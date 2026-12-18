@@ -144,7 +144,7 @@ function parseAction(body: unknown): ActionRequest {
   const { action, targetId, reason, duration = null, ...rest } = (body ?? {}) as Record<string, unknown>
   if (
     Object.keys(rest).length ||
-    (action !== 'warn' && action !== 'timeout' && action !== 'kick') ||
+    (action !== 'warn' && action !== 'timeout' && action !== 'kick' && action !== 'ban') ||
     typeof targetId !== 'string' || !SNOWFLAKE.test(targetId) ||
     typeof reason !== 'string' || !reason.trim() || reason.length > 400 ||
     (duration !== null && (typeof duration !== 'string' || duration.length > 10))

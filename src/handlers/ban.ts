@@ -1,19 +1,15 @@
 import {
   type ChatInputCommandInteraction,
-  Colors,
   type Guild,
   MessageFlags,
   PermissionsBitField,
 } from 'discord.js'
-import { type AppealOffer, appealFields, appealOfferText, createAppealOffer } from '../appealoffer.js'
+import { appealFields } from '../appealoffer.js'
 import { botActionError } from '../botcheck.js'
+import { executeBan } from '../banexec.js'
 import { embed } from '../embed.js'
-import { hierarchyError, modActionLimitError, modActionLimiter } from '../modguards.js'
-import { logModAction } from '../modlog.js'
-import { MAX_TEMPBAN_MS, MOD_ACTION_DM, formatDuration, parseDurationUpTo } from '../util.js'
-import { store } from '../store.js'
-
-const { setAppealCase, deleteAppeal, scheduleAction, cancelScheduledActions, createModCase } = store
+import { hierarchyError, modActionLimitError } from '../modguards.js'
+import { MAX_TEMPBAN_MS, parseDurationUpTo } from '../util.js'
 
 export async function handleBan(interaction: ChatInputCommandInteraction, guild: Guild): Promise<void> {
   const target = interaction.options.getUser('user', true)
@@ -40,8 +36,6 @@ export async function handleBan(interaction: ChatInputCommandInteraction, guild:
     })
     return
   }
-  const expiresAt = banMs ? Date.now() + banMs : null
-  const expiresStamp = expiresAt ? `<t:${Math.floor(expiresAt / 1000)}:F>` : null
 
   const banTargetMember = await guild.members.fetch(target.id).catch(() => null)
   const banHierarchyError = banTargetMember ? hierarchyError(member, banTargetMember) : null
@@ -73,72 +67,24 @@ export async function handleBan(interaction: ChatInputCommandInteraction, guild:
     flags: ephemeral ? MessageFlags.Ephemeral : undefined,
   })
 
-  let offer: AppealOffer = { state: 'off' }
-  let dmSent = false
-  try {
-    // same reasoning as kick: DM before the ban, while the relationship
-    // that lets the bot open a DM channel still exists. Best-effort.
-    offer = await createAppealOffer(
-      { guildId: guild.id, userId: target.id, action: 'ban', reason, moderatorId: interaction.user.id },
-      appealWanted,
-    )
-    dmSent = await target
-      .send(MOD_ACTION_DM(guild.name, 'banned', reason) + (expiresStamp ? `\n\nThis ban expires ${expiresStamp}.` : '') + appealOfferText(offer))
-      .then(() => true)
-      .catch(() => false)
-    await guild.members.ban(target.id, {
-      reason,
-      deleteMessageSeconds: deleteDays * 24 * 60 * 60,
-    })
-  } catch (err) {
-    console.error(`[ban] could not ban ${target.id} in ${guild.id}:`, err)
-    if (offer.state === 'offered') deleteAppeal.run(offer.id)
-    modActionLimiter.release(`${guild.id}:${member.id}`)
+  const result = await executeBan({
+    guild,
+    target,
+    actorId: interaction.user.id,
+    actorTag: interaction.user.username,
+    reason,
+    deleteDays,
+    banMs,
+    appealWanted,
+  })
+  if (!result.done) {
     await interaction
       .editReply({ embeds: [embed.error('Ban Failed', 'I may lack permissions or role hierarchy is blocking it.')] })
       .catch((e) => console.error('[ban] could not report the failure:', e))
     return
   }
 
-  // the ban is done from here on, so nothing below may report it as failed
-  const problems: string[] = []
-  try {
-    if (expiresAt) {
-      scheduleAction({ guild_id: guild.id, user_id: target.id, action: 'unban', execute_at_ms: expiresAt })
-    } else {
-      cancelScheduledActions(guild.id, target.id, 'unban')
-    }
-  } catch (err) {
-    console.error(`[ban] ${target.id} banned in ${guild.id} but the unban schedule failed:`, err)
-    problems.push(expiresAt ? 'The unban could not be scheduled, so this ban will not expire on its own.' : 'Pending unbans for this user could not be cleared.')
-  }
-
-  let caseNumber: ReturnType<typeof createModCase> | null = null
-  try {
-    caseNumber = createModCase({
-      guild_id: guild.id,
-      action_type: 'ban',
-      target_id: target.id,
-      target_tag: target.username,
-      moderator_id: interaction.user.id,
-      moderator_tag: interaction.user.username,
-      reason: banMs ? `[Tempban ${formatDuration(banMs)}] ${reason}` : reason,
-      created_at_ms: Date.now(),
-    })
-  } catch (err) {
-    console.error(`[ban] ${target.id} banned in ${guild.id} but the case was not saved:`, err)
-    problems.push('The case could not be saved.')
-  }
-  if (caseNumber !== null && offer.state === 'offered') {
-    try {
-      setAppealCase.run(caseNumber, offer.id)
-    } catch (err) {
-      console.error(`[ban] appeal ${offer.id} was not linked to case ${caseNumber}:`, err)
-      problems.push('The appeal could not be linked to the case.')
-    }
-  }
-
-  const title = caseNumber !== null ? `User Banned - Case #${caseNumber}` : 'User Banned'
+  const { title, offer, dmSent, expiresStamp, problems } = result
   await interaction
     .editReply({
       embeds: [
@@ -157,11 +103,4 @@ export async function handleBan(interaction: ChatInputCommandInteraction, guild:
       ],
     })
     .catch((err) => console.error('[ban] could not send the result:', err))
-  await logModAction(guild.id, title, [
-    { name: 'User', value: `${target.username} (${target.id})` },
-    ...(expiresStamp ? [{ name: 'Expires', value: expiresStamp }] : []),
-    { name: 'Moderator', value: `${interaction.user.username} (${interaction.user.id})`, inline: true },
-    { name: 'Reason', value: reason },
-    ...(problems.length ? [{ name: 'Problems', value: problems.join('\n') }] : []),
-  ], Colors.Red).catch((err) => console.error('[ban] could not write the mod log:', err))
 }

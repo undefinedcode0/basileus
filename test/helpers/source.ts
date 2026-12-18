@@ -18,4 +18,6 @@ export const botSource: string = ['index.ts', ...listSources(root).filter((f) =>
   .map((f) => fs.readFileSync(new URL(f, root), 'utf8'))
   .join('\n')
 
-export const handlerSource = (name: string): string => fs.readFileSync(new URL(`handlers/${name}.ts`, root), 'utf8')
+export const handlerSource = (name: string): string =>
+  fs.readFileSync(new URL(`handlers/${name}.ts`, root), 'utf8') +
+  (name === 'ban' ? `\n${fs.readFileSync(new URL('banexec.ts', root), 'utf8')}` : '')

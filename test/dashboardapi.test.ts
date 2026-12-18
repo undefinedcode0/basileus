@@ -192,7 +192,7 @@ test('member action requests are validated and need manage server', async (t) =>
   const good = { action: 'warn', targetId: target, reason: 'spam' }
   assert.equal((await s.call(path, { user: stranger, patch: good })).status, 404)
   assert.equal((await s.call(path)).status, 404)
-  for (const patch of [{}, { ...good, action: 'ban' }, { ...good, targetId: '1' }, { ...good, reason: ' ' }, { ...good, reason: 'x'.repeat(401) }, { ...good, extra: 1 }, { ...good, duration: 5 }]) {
+  for (const patch of [{}, { ...good, action: 'nuke' }, { ...good, targetId: '1' }, { ...good, reason: ' ' }, { ...good, reason: 'x'.repeat(401) }, { ...good, extra: 1 }, { ...good, duration: 5 }]) {
     assert.equal((await s.call(path, { patch })).status, 400)
   }
   assert.equal((await s.call(path, { patch: { ...good, targetId: '999999999999999999' } })).status, 400)
