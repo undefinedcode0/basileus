@@ -1,6 +1,6 @@
 import { AuditLogEvent, Colors, EmbedBuilder } from 'discord.js'
 import { client } from './client.js'
-import { attachmentsToJson, jumpToContextRow, logField, messageLogStamp } from './messagehelpers.js'
+import { attachmentsToJson, isEmptyDeleteReport, isFreshEdit, jumpToContextRow, logField, messageLogStamp } from './messagehelpers.js'
 import { cacheMessage, scanMessage } from './messagescan.js'
 import { getLogChannel } from './modlog.js'
 import { diffWords, renderDiffSide } from './util.js'
@@ -42,8 +42,12 @@ client.on('messageUpdate', async (oldMsg, newMsg) => {
   const newContent = newMsg.content ?? null
   if (oldContent === newContent) return
 
+  const beforeUnknown = oldContent === null
+  if (beforeUnknown && !newMsg.partial && !isFreshEdit(newMsg.editedTimestamp)) return
+
   const fullNewMsg = newMsg.partial ? await newMsg.fetch().catch(() => null) : newMsg
   if (fullNewMsg?.author?.bot) return
+  if (beforeUnknown && !isFreshEdit((fullNewMsg ?? newMsg).editedTimestamp)) return
   if (fullNewMsg) {
     const settings = getGuildSettings(newMsg.guild.id)
     cacheMessage(fullNewMsg, settings) // upsert so the NEXT edit/delete has this content to read
@@ -135,6 +139,8 @@ client.on('messageDelete', async (msg) => {
 
   const attachments: Array<{ url: string; name: string; contentType: string | null; size: number }> =
     attachmentsJson ? JSON.parse(attachmentsJson) : []
+
+  if (isEmptyDeleteReport({ authorId, content, attachmentCount: attachments.length, executorTag })) return
 
   const imageAttachment = attachments.find((a) =>
     a.contentType?.startsWith('image/'),
